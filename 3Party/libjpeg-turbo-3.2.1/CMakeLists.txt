@@ -245,6 +245,14 @@ option(ENABLE_SHARED "Build shared libraries" TRUE)
 boolean_number(ENABLE_SHARED)
 option(ENABLE_STATIC "Build static libraries" TRUE)
 boolean_number(ENABLE_STATIC)
+option(FASTJPEG_ENABLE_HIGH_PRECISION
+  "Include 12-bit and 16-bit JPEG precision in the static libjpeg target" TRUE)
+option(FASTJPEG_ENABLE_LOSSLESS
+  "Include lossless JPEG coding in the static libjpeg target" TRUE)
+option(FASTJPEG_ENABLE_ALT_IDCT
+  "Include fast integer and floating-point IDCT methods in the static libjpeg target" TRUE)
+option(FASTJPEG_ENABLE_SCALED_IDCT
+  "Include scaled IDCT output in the static libjpeg target" TRUE)
 option(REQUIRE_SIMD
   "Generate a fatal error if SIMD extensions are not available for this platform (default is to fall back to a non-SIMD build)"
   FALSE)
@@ -695,6 +703,23 @@ if(WITH_ARITH_DEC)
   set(JPEG_SOURCES ${JPEG_SOURCES} src/jdarith.c)
 endif()
 
+# Optional decoder and encoder capabilities for the standalone static library.
+# Keep the upstream shared and TurboJPEG targets unchanged.
+set(JPEG_STATIC_SOURCES ${JPEG_SOURCES})
+if(NOT FASTJPEG_ENABLE_HIGH_PRECISION)
+  list(FILTER JPEG_STATIC_SOURCES EXCLUDE REGEX "src/wrapper/.*-(12|16)\\.c$")
+endif()
+if(NOT FASTJPEG_ENABLE_LOSSLESS)
+  list(FILTER JPEG_STATIC_SOURCES EXCLUDE REGEX
+    "src/(jcdiffct|jddiffct|jclhuff|jdlhuff)\\.c$|src/wrapper/j[cd](diffct|lossls)-.*\\.c$")
+endif()
+if(NOT FASTJPEG_ENABLE_ALT_IDCT)
+  list(FILTER JPEG_STATIC_SOURCES EXCLUDE REGEX "src/wrapper/jidct(flt|fst)-8\\.c$")
+endif()
+if(NOT FASTJPEG_ENABLE_SCALED_IDCT)
+  list(FILTER JPEG_STATIC_SOURCES EXCLUDE REGEX "src/wrapper/jidctred-8\\.c$")
+endif()
+
 if(WITH_SIMD)
   add_subdirectory(simd)
 else()
@@ -774,8 +799,24 @@ if(ENABLE_SHARED)
 endif()
 
 if(ENABLE_STATIC)
-  add_library(jpeg-static STATIC ${JPEG_SOURCES} ${SIMD_TARGET_OBJECTS}
+  add_library(jpeg-static STATIC ${JPEG_STATIC_SOURCES} ${SIMD_TARGET_OBJECTS}
     ${SIMD_OBJS})
+  foreach(FASTJPEG_TARGET jpeg-static)
+    if(TARGET ${FASTJPEG_TARGET})
+      if(NOT FASTJPEG_ENABLE_LOSSLESS)
+        target_compile_definitions(${FASTJPEG_TARGET} PRIVATE FASTJPEG_DISABLE_LOSSLESS)
+      endif()
+      if(NOT FASTJPEG_ENABLE_HIGH_PRECISION)
+        target_compile_definitions(${FASTJPEG_TARGET} PRIVATE FASTJPEG_DISABLE_HIGH_PRECISION)
+      endif()
+      if(NOT FASTJPEG_ENABLE_ALT_IDCT)
+        target_compile_definitions(${FASTJPEG_TARGET} PRIVATE FASTJPEG_DISABLE_ALT_IDCT)
+      endif()
+      if(NOT FASTJPEG_ENABLE_SCALED_IDCT)
+        target_compile_definitions(${FASTJPEG_TARGET} PRIVATE FASTJPEG_DISABLE_SCALED_IDCT)
+      endif()
+    endif()
+  endforeach()
   if(NOT MSVC_LIKE)
     set_target_properties(jpeg-static PROPERTIES OUTPUT_NAME jpeg)
   endif()

@@ -588,8 +588,10 @@ master_selection(j_decompress_ptr cinfo)
 #ifdef QUANT_1PASS_SUPPORTED
       if (cinfo->data_precision == 8)
         jinit_1pass_quantizer(cinfo);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
       else if (cinfo->data_precision == 12)
         j12init_1pass_quantizer(cinfo);
+#endif
       else
         ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
       master->quantizer_1pass = cinfo->cquantize;
@@ -603,8 +605,10 @@ master_selection(j_decompress_ptr cinfo)
 #ifdef QUANT_2PASS_SUPPORTED
       if (cinfo->data_precision == 8)
         jinit_2pass_quantizer(cinfo);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
       else if (cinfo->data_precision == 12)
         j12init_2pass_quantizer(cinfo);
+#endif
       else
         ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
       master->quantizer_2pass = cinfo->cquantize;
@@ -623,8 +627,10 @@ master_selection(j_decompress_ptr cinfo)
 #ifdef UPSAMPLE_MERGING_SUPPORTED
       if (cinfo->data_precision == 8)
         jinit_merged_upsampler(cinfo); /* does color conversion too */
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
       else if (cinfo->data_precision == 12)
         j12init_merged_upsampler(cinfo); /* does color conversion too */
+#endif
       else
         ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
 #else
@@ -634,11 +640,13 @@ master_selection(j_decompress_ptr cinfo)
       if (cinfo->data_precision <= 8) {
         jinit_color_deconverter(cinfo);
         jinit_upsampler(cinfo);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
       } else if (cinfo->data_precision <= 12) {
         j12init_color_deconverter(cinfo);
         j12init_upsampler(cinfo);
+#endif
       } else {
-#ifdef D_LOSSLESS_SUPPORTED
+#if defined(D_LOSSLESS_SUPPORTED) && !defined(FASTJPEG_DISABLE_HIGH_PRECISION)
         j16init_color_deconverter(cinfo);
         j16init_upsampler(cinfo);
 #else
@@ -648,10 +656,12 @@ master_selection(j_decompress_ptr cinfo)
     }
     if (cinfo->data_precision <= 8)
       jinit_d_post_controller(cinfo, cinfo->enable_2pass_quant);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
     else if (cinfo->data_precision <= 12)
       j12init_d_post_controller(cinfo, cinfo->enable_2pass_quant);
+#endif
     else
-#ifdef D_LOSSLESS_SUPPORTED
+#if defined(D_LOSSLESS_SUPPORTED) && !defined(FASTJPEG_DISABLE_HIGH_PRECISION)
       j16init_d_post_controller(cinfo, cinfo->enable_2pass_quant);
 #else
       ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
@@ -665,10 +675,15 @@ master_selection(j_decompress_ptr cinfo)
      */
     if (cinfo->data_precision <= 8)
       jinit_lossless_decompressor(cinfo);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
     else if (cinfo->data_precision <= 12)
       j12init_lossless_decompressor(cinfo);
     else
       j16init_lossless_decompressor(cinfo);
+#else
+    else
+      ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
+#endif
     /* Entropy decoding: either Huffman or arithmetic coding. */
     if (cinfo->arith_code) {
       ERREXIT(cinfo, JERR_ARITH_NOTIMPL);
@@ -681,10 +696,15 @@ master_selection(j_decompress_ptr cinfo)
                    cinfo->buffered_image;
     if (cinfo->data_precision <= 8)
       jinit_d_diff_controller(cinfo, use_c_buffer);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
     else if (cinfo->data_precision <= 12)
       j12init_d_diff_controller(cinfo, use_c_buffer);
     else
       j16init_d_diff_controller(cinfo, use_c_buffer);
+#else
+    else
+      ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
+#endif
 #else
     ERREXIT(cinfo, JERR_NOT_COMPILED);
 #endif
@@ -694,8 +714,10 @@ master_selection(j_decompress_ptr cinfo)
     /* Inverse DCT */
     if (cinfo->data_precision == 8)
       jinit_inverse_dct(cinfo);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
     else if (cinfo->data_precision == 12)
       j12init_inverse_dct(cinfo);
+#endif
     else
       ERREXIT1(cinfo, JERR_BAD_PRECISION, cinfo->data_precision);
     /* Entropy decoding: either Huffman or arithmetic coding. */
@@ -719,9 +741,11 @@ master_selection(j_decompress_ptr cinfo)
     /* Initialize principal buffer controllers. */
     use_c_buffer = cinfo->inputctl->has_multiple_scans ||
                    cinfo->buffered_image;
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
     if (cinfo->data_precision == 12)
       j12init_d_coef_controller(cinfo, use_c_buffer);
     else
+#endif
       jinit_d_coef_controller(cinfo, use_c_buffer);
 #else
     ERREXIT(cinfo, JERR_NOT_COMPILED);
@@ -731,11 +755,13 @@ master_selection(j_decompress_ptr cinfo)
   if (!cinfo->raw_data_out) {
     if (cinfo->data_precision <= 8)
       jinit_d_main_controller(cinfo, FALSE /* never need full buffer here */);
+#ifndef FASTJPEG_DISABLE_HIGH_PRECISION
     else if (cinfo->data_precision <= 12)
       j12init_d_main_controller(cinfo,
                                 FALSE /* never need full buffer here */);
+#endif
     else
-#ifdef D_LOSSLESS_SUPPORTED
+#if defined(D_LOSSLESS_SUPPORTED) && !defined(FASTJPEG_DISABLE_HIGH_PRECISION)
       j16init_d_main_controller(cinfo,
                                 FALSE /* never need full buffer here */);
 #else

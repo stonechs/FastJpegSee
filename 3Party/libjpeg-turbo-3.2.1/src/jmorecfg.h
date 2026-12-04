@@ -236,8 +236,10 @@ typedef int boolean;
 /* Capability options common to encoder and decoder: */
 
 #define DCT_ISLOW_SUPPORTED     /* accurate integer method */
+#ifndef FASTJPEG_DISABLE_ALT_IDCT
 #define DCT_IFAST_SUPPORTED     /* less accurate int method [legacy feature] */
 #define DCT_FLOAT_SUPPORTED     /* floating-point method [legacy feature] */
+#endif
 
 /* Encoder capability options: */
 
@@ -271,6 +273,15 @@ typedef int boolean;
 #define UPSAMPLE_MERGING_SUPPORTED  /* Fast path for sloppy upsampling? */
 #define QUANT_1PASS_SUPPORTED       /* 1-pass color quantization? */
 #define QUANT_2PASS_SUPPORTED       /* 2-pass color quantization? */
+
+#ifdef FASTJPEG_DISABLE_LOSSLESS
+#undef C_LOSSLESS_SUPPORTED
+#undef D_LOSSLESS_SUPPORTED
+#endif
+
+#ifdef FASTJPEG_DISABLE_SCALED_IDCT
+#undef IDCT_SCALING_SUPPORTED
+#endif
 
 /* more capability options later, no doubt */
 
