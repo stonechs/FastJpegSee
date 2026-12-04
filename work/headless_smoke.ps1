@@ -28,8 +28,50 @@ public static class Win32Smoke {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern uint GetFileAttributes(string path);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool DeleteFile(string path);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool RemoveDirectory(string path);
+    private static void Put16(byte[] data, int offset, ushort value) {
+        data[offset] = (byte)value; data[offset + 1] = (byte)(value >> 8);
+    }
+    private static void Put32(byte[] data, int offset, uint value) {
+        Put16(data, offset, (ushort)value); Put16(data, offset + 2, (ushort)(value >> 16));
+    }
+    private static void ExifEntry(byte[] data, int offset, ushort tag, ushort type, uint count, uint value) {
+        Put16(data, offset, tag); Put16(data, offset + 2, type);
+        Put32(data, offset + 4, count); Put32(data, offset + 8, value);
+    }
+    public static void CreateExifJpeg(string source, string destination) {
+        byte[] jpeg = System.IO.File.ReadAllBytes(source);
+        byte[] tiff = new byte[156];
+        tiff[0] = (byte)'I'; tiff[1] = (byte)'I'; Put16(tiff, 2, 42); Put32(tiff, 4, 8);
+        Put16(tiff, 8, 3);
+        ExifEntry(tiff, 10, 0x010F, 2, 8, 50);
+        ExifEntry(tiff, 22, 0x0110, 2, 8, 58);
+        ExifEntry(tiff, 34, 0x8769, 4, 1, 66);
+        System.Text.Encoding.ASCII.GetBytes("TestCam\0").CopyTo(tiff, 50);
+        System.Text.Encoding.ASCII.GetBytes("Model X\0").CopyTo(tiff, 58);
+        Put16(tiff, 66, 4);
+        ExifEntry(tiff, 68, 0x9003, 2, 20, 120);
+        ExifEntry(tiff, 80, 0x829A, 5, 1, 140);
+        ExifEntry(tiff, 92, 0x829D, 5, 1, 148);
+        ExifEntry(tiff, 104, 0x8827, 3, 1, 100);
+        System.Text.Encoding.ASCII.GetBytes("2026:12:03 12:34:56\0").CopyTo(tiff, 120);
+        Put32(tiff, 140, 1); Put32(tiff, 144, 125);
+        Put32(tiff, 148, 28); Put32(tiff, 152, 10);
+        byte[] payload = new byte[6 + tiff.Length];
+        System.Text.Encoding.ASCII.GetBytes("Exif\0\0").CopyTo(payload, 0);
+        tiff.CopyTo(payload, 6);
+        byte[] result = new byte[jpeg.Length + payload.Length + 4];
+        Array.Copy(jpeg, 0, result, 0, 2);
+        result[2] = 0xFF; result[3] = 0xE1;
+        ushort segmentLength = (ushort)(payload.Length + 2);
+        result[4] = (byte)(segmentLength >> 8); result[5] = (byte)segmentLength;
+        Array.Copy(payload, 0, result, 6, payload.Length);
+        Array.Copy(jpeg, 2, result, payload.Length + 6, jpeg.Length - 2);
+        System.IO.File.WriteAllBytes(destination, result);
+    }
 }
 '@
+
+[Win32Smoke]::CreateExifJpeg($image, $extras[0])
 
 function Get-AppWindow([int]$processId) {
     $script:foundWindow = [IntPtr]::Zero
@@ -89,7 +131,7 @@ try {
         }
     }
     $fullscreen = [Win32Smoke]::SendMessage($window, 0x8005, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-    if ($fullscreen -ne 1) { throw 'Window is not borderless full-screen.' }
+    if ($fullscreen -ne 1) { throw "Window is not borderless full-screen (state=$fullscreen, hwnd=$window, title='$(Get-AppTitle $window)')." }
     $initialFrame = Wait-FrameReady $window '1/3'
     $slideshowState = [Win32Smoke]::SendMessage($window, 0x8009, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if (($slideshowState -band 0xFF) -ne 3 -or ($slideshowState -band 0x100) -eq 0) {
@@ -98,19 +140,24 @@ try {
     $renderedRgb = $initialFrame.RGB
     $drawCount = [Win32Smoke]::SendMessage($window, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if ($drawCount -lt 1) { throw 'Direct2D did not draw the first frame.' }
-    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]70, [IntPtr]0)
+    if ([Win32Smoke]::SendMessage($window, 0x800A, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
+        throw 'The JPEG dimension metadata was not prepared for the overlay.'
+    }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]9, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
-        throw 'F did not enable the filename overlay.'
+        throw 'Tab did not enable the filename and metadata overlay.'
     }
     [void][Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
 
     # A press shorter than 500 ms advances once, then stops.
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]32, [IntPtr]0)
     [void](Wait-FrameReady $window '2/3')
+    $metadataState = [Win32Smoke]::SendMessage($window, 0x800A, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($metadataState -band 11) -ne 11) { throw "EXIF camera/ISO metadata was not parsed (state=$metadataState)." }
     [void][Win32Smoke]::SendMessage($window, 0x0101, [IntPtr]32, [IntPtr]0)
-    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]70, [IntPtr]0)
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]9, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) {
-        throw 'F did not disable the filename overlay.'
+        throw 'Tab did not hide the filename and metadata overlay.'
     }
     Start-Sleep -Milliseconds 600
     $title = Get-AppTitle $window
@@ -207,7 +254,7 @@ try {
     }
     [void][Win32Smoke]::SendMessage($longWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     if (-not $longPathProcess.HasExited) { Wait-Process -Id $longPathProcess.Id -Timeout 10 }
-    Write-Output "PASS: slideshow/navigation/deletion; long-path enumeration/decode/delete at $($longDir.Length)+ characters."
+    Write-Output "PASS: Tab filename/metadata overlay; slideshow/navigation/deletion; long-path enumeration/decode/delete at $($longDir.Length)+ characters."
 }
 finally {
     if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }

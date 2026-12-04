@@ -6,6 +6,7 @@
 #include <d2d1.h>
 #include <dxgiformat.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include <jpeglib.h>
 #include <setjmp.h>
@@ -20,10 +21,16 @@
 #define WM_HEADLESS_DELAY_NEXT (WM_APP + 7)
 #define WM_OVERLAY_STATE (WM_APP + 8)
 #define WM_SLIDESHOW_STATE (WM_APP + 9)
+#define WM_METADATA_STATE (WM_APP + 10)
 #define TIMER_SPACE_HOLD 1
 #define TIMER_SLIDESHOW 2
 #define HEADLESS_WIDTH 1920
 #define HEADLESS_HEIGHT 1080
+#define IMAGE_METADATA_CHARS 512
+#define IMAGE_META_DIMENSIONS 1
+#define IMAGE_META_CAMERA 2
+#define IMAGE_META_DATETIME 4
+#define IMAGE_META_EXPOSURE 8
 
 typedef struct {
   struct jpeg_error_mgr pub;
@@ -33,7 +40,20 @@ typedef struct {
 typedef struct {
   unsigned char *pixels;
   int width, height;
+  unsigned metadataFlags;
+  wchar_t metadata[IMAGE_METADATA_CHARS];
 } ImageData;
+
+typedef struct {
+  const unsigned char *tiff;
+  size_t length;
+  int littleEndian;
+  char make[64], model[96], dateTime[32], lens[96];
+  unsigned iso;
+  unsigned haveIso;
+  double exposure, fNumber, focalLength;
+  int haveExposure, haveFNumber, haveFocalLength;
+} ExifInfo;
 
 typedef struct ImageMessage {
   unsigned generation;
@@ -149,6 +169,149 @@ static void free_image(ImageData *image)
   }
 }
 
+static unsigned exif_u16(const ExifInfo *exif, size_t offset)
+{
+  const unsigned char *p = exif->tiff + offset;
+  return exif->littleEndian ? (unsigned)p[0] | ((unsigned)p[1] << 8)
+                            : ((unsigned)p[0] << 8) | (unsigned)p[1];
+}
+
+static unsigned exif_u32(const ExifInfo *exif, size_t offset)
+{
+  const unsigned char *p = exif->tiff + offset;
+  if (exif->littleEndian)
+    return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+  return ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | (unsigned)p[3];
+}
+
+static void exif_ascii(const ExifInfo *exif, const unsigned char *entry, char *out, size_t capacity)
+{
+  unsigned count = exif_u32(exif, (size_t)(entry - exif->tiff) + 4);
+  unsigned offset = count <= 4 ? (unsigned)(entry + 8 - exif->tiff)
+                                : exif_u32(exif, (size_t)(entry - exif->tiff) + 8);
+  size_t i, n;
+  out[0] = 0;
+  if (!count || !capacity || offset > exif->length || count > exif->length - offset) return;
+  n = count < capacity - 1 ? count : capacity - 1;
+  for (i = 0; i < n && exif->tiff[offset + i]; i++) {
+    unsigned char c = exif->tiff[offset + i];
+    out[i] = (c >= 32 && c < 127) ? (char)c : ' ';
+  }
+  out[i] = 0;
+}
+
+static int parse_exif_ifd(ExifInfo *exif, unsigned ifdOffset, unsigned *exifIfdOffset)
+{
+  unsigned count, i;
+  if (ifdOffset > exif->length || exif->length - ifdOffset < 2) return 0;
+  count = exif_u16(exif, ifdOffset);
+  if (count > (exif->length - ifdOffset - 2) / 12) return 0;
+  for (i = 0; i < count; i++) {
+    size_t entryOffset = (size_t)ifdOffset + 2 + (size_t)i * 12;
+    const unsigned char *entry = exif->tiff + entryOffset;
+    unsigned tag = exif_u16(exif, entryOffset);
+    unsigned type = exif_u16(exif, entryOffset + 2);
+    unsigned n = exif_u32(exif, entryOffset + 4);
+    unsigned valueOffset = exif_u32(exif, entryOffset + 8);
+    if ((tag == 0x010F || tag == 0x0110 || tag == 0x0132 || tag == 0x9003 || tag == 0xA434) && type == 2) {
+      char *target = tag == 0x010F ? exif->make : tag == 0x0110 ? exif->model :
+                     (tag == 0x0132 || tag == 0x9003) ? exif->dateTime : exif->lens;
+      size_t targetSize = tag == 0x010F ? sizeof(exif->make) : tag == 0x0110 ? sizeof(exif->model) :
+                          (tag == 0x0132 || tag == 0x9003) ? sizeof(exif->dateTime) : sizeof(exif->lens);
+      unsigned valueStart = n <= 4 ? (unsigned)(entry + 8 - exif->tiff) : valueOffset;
+      if (n && valueStart <= exif->length && n <= exif->length - valueStart)
+        exif_ascii(exif, entry, target, targetSize);
+    } else if (tag == 0x8769 && type == 4 && n == 1 && exifIfdOffset) {
+      *exifIfdOffset = valueOffset;
+    } else if (tag == 0x8827 && (type == 3 || type == 4) && n == 1) {
+      exif->iso = type == 3 ? (n <= 2 ? exif_u16(exif, entryOffset + 8) : exif_u16(exif, valueOffset)) : valueOffset;
+      exif->haveIso = 1;
+    } else if ((tag == 0x829A || tag == 0x829D || tag == 0x920A) && type == 5 && n == 1 &&
+               valueOffset <= exif->length && exif->length - valueOffset >= 8) {
+      unsigned numerator = exif_u32(exif, valueOffset);
+      unsigned denominator = exif_u32(exif, valueOffset + 4);
+      if (denominator) {
+        double value = (double)numerator / denominator;
+        if (tag == 0x829A) { exif->exposure = value; exif->haveExposure = 1; }
+        else if (tag == 0x829D) { exif->fNumber = value; exif->haveFNumber = 1; }
+        else { exif->focalLength = value; exif->haveFocalLength = 1; }
+      }
+    }
+  }
+  return 1;
+}
+
+static void collect_exif(struct jpeg_decompress_struct *cinfo, ExifInfo *exif)
+{
+  jpeg_saved_marker_ptr marker;
+  ZeroMemory(exif, sizeof(*exif));
+  for (marker = cinfo->marker_list; marker; marker = marker->next) {
+    unsigned offset, exifIfdOffset = 0;
+    const unsigned char *data = marker->data;
+    if (marker->marker != JPEG_APP0 + 1 || marker->data_length < 14 ||
+        memcmp(data, "Exif\0\0", 6)) continue;
+    exif->tiff = data + 6;
+    exif->length = marker->data_length - 6;
+    if (exif->tiff[0] == 'I' && exif->tiff[1] == 'I') exif->littleEndian = 1;
+    else if (exif->tiff[0] == 'M' && exif->tiff[1] == 'M') exif->littleEndian = 0;
+    else continue;
+    if (exif_u16(exif, 2) != 42) continue;
+    offset = exif_u32(exif, 4);
+    if (!parse_exif_ifd(exif, offset, &exifIfdOffset)) continue;
+    if (exifIfdOffset) parse_exif_ifd(exif, exifIfdOffset, NULL);
+    return;
+  }
+}
+
+static void append_metadata(wchar_t *text, size_t capacity, const wchar_t *format, ...)
+{
+  size_t used = wcslen(text);
+  va_list args;
+  if (used >= capacity - 1) return;
+  va_start(args, format);
+  _vsnwprintf(text + used, capacity - used, format, args);
+  va_end(args);
+  text[capacity - 1] = 0;
+}
+
+static void format_metadata(ImageData *image, const ExifInfo *exif)
+{
+  wchar_t make[64], model[96], dateTime[32], lens[96];
+  size_t i;
+  image->metadata[0] = 0;
+  image->metadataFlags = IMAGE_META_DIMENSIONS;
+  append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"%d x %d", image->width, image->height);
+  for (i = 0; exif->make[i] && i + 1 < sizeof(make) / sizeof(make[0]); i++) make[i] = (unsigned char)exif->make[i];
+  make[i] = 0;
+  for (i = 0; exif->model[i] && i + 1 < sizeof(model) / sizeof(model[0]); i++) model[i] = (unsigned char)exif->model[i];
+  model[i] = 0;
+  for (i = 0; exif->dateTime[i] && i + 1 < sizeof(dateTime) / sizeof(dateTime[0]); i++) dateTime[i] = (unsigned char)exif->dateTime[i];
+  dateTime[i] = 0;
+  for (i = 0; exif->lens[i] && i + 1 < sizeof(lens) / sizeof(lens[0]); i++) lens[i] = (unsigned char)exif->lens[i];
+  lens[i] = 0;
+  if (make[0] || model[0]) {
+    image->metadataFlags |= IMAGE_META_CAMERA;
+    append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"\n%s%s%s",
+      make, make[0] && model[0] ? L" " : L"", model);
+  }
+  if (lens[0]) append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"\nLens: %s", lens);
+  if (dateTime[0]) {
+    image->metadataFlags |= IMAGE_META_DATETIME;
+    append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"\n%s", dateTime);
+  }
+  if (exif->haveIso || exif->haveExposure || exif->haveFNumber || exif->haveFocalLength) {
+    image->metadataFlags |= IMAGE_META_EXPOSURE;
+    append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"\n");
+    if (exif->haveIso) append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"ISO %u", exif->iso);
+    if (exif->haveExposure) append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"%s%.4g s",
+      exif->haveIso ? L" | " : L"", exif->exposure);
+    if (exif->haveFNumber) append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"%sF/%.1f",
+      (exif->haveIso || exif->haveExposure) ? L" | " : L"", exif->fNumber);
+    if (exif->haveFocalLength) append_metadata(image->metadata, IMAGE_METADATA_CHARS, L"%s%.1f mm",
+      (exif->haveIso || exif->haveExposure || exif->haveFNumber) ? L" | " : L"", exif->focalLength);
+  }
+}
+
 static DWORD WINAPI decode_worker(void *parameter)
 {
   DecodeTask *task = (DecodeTask *)parameter;
@@ -156,6 +319,7 @@ static DWORD WINAPI decode_worker(void *parameter)
   FILE *file;
   struct jpeg_decompress_struct cinfo;
   JpegError error;
+  ExifInfo exif;
   ImageData *image = NULL;
   int created = 0;
   while (delay > 0) {
@@ -185,7 +349,9 @@ static DWORD WINAPI decode_worker(void *parameter)
 
   jpeg_create_decompress(&cinfo); created = 1;
   jpeg_stdio_src(&cinfo, file);
+  jpeg_save_markers(&cinfo, JPEG_APP0 + 1, 0xFFFF);
   jpeg_read_header(&cinfo, TRUE);
+  collect_exif(&cinfo, &exif);
   cinfo.out_color_space = JCS_EXT_BGRA;
   jpeg_start_decompress(&cinfo);
   if (!cinfo.output_width || !cinfo.output_height ||
@@ -196,6 +362,7 @@ static DWORD WINAPI decode_worker(void *parameter)
   if (!image) { jpeg_destroy_decompress(&cinfo); fclose(file); file = NULL; goto failed; }
   image->width = (int)cinfo.output_width;
   image->height = (int)cinfo.output_height;
+  format_metadata(image, &exif);
   image->pixels = (unsigned char *)HeapAlloc(GetProcessHeap(), 0,
     (SIZE_T)image->width * image->height * 4);
   if (!image->pixels) { jpeg_destroy_decompress(&cinfo); fclose(file); file = NULL; goto failed; }
@@ -484,12 +651,17 @@ static void draw_filename_overlay(HDC dc, const RECT *clientRect)
   int clientWidth, clientHeight, margin, maxWidth, maxHeight, fontHeight;
   RECT textRect, shadowRect;
   HFONT font, oldFont;
-  const wchar_t *name;
+  wchar_t overlayText[1024];
+  const wchar_t *name, *metadata;
   if (!app.showFilename || !app.fileCount || !dc || !clientRect) return;
   clientWidth = clientRect->right - clientRect->left;
   clientHeight = clientRect->bottom - clientRect->top;
   if (clientWidth <= 0 || clientHeight <= 0) return;
   name = app.displayedName ? app.displayedName : app.files[app.currentIndex];
+  metadata = app.image ? app.image->metadata : NULL;
+  if (metadata && metadata[0]) _snwprintf(overlayText, 1023, L"%s\n%s", name, metadata);
+  else _snwprintf(overlayText, 1023, L"%s", name);
+  overlayText[1023] = 0;
   margin = clientWidth > 100 ? 24 : 8;
   maxWidth = clientWidth / 3;
   if (maxWidth > 720) maxWidth = 720;
@@ -511,9 +683,9 @@ static void draw_filename_overlay(HDC dc, const RECT *clientRect)
   shadowRect = textRect;
   OffsetRect(&shadowRect, 2, 2);
   SetTextColor(dc, RGB(0, 0, 0));
-  DrawTextW(dc, name, -1, &shadowRect, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+  DrawTextW(dc, overlayText, -1, &shadowRect, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
   SetTextColor(dc, RGB(255, 255, 255));
-  DrawTextW(dc, name, -1, &textRect, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+  DrawTextW(dc, overlayText, -1, &textRect, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
   SelectObject(dc, oldFont);
   DeleteObject(font);
 }
@@ -533,6 +705,8 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       ((app.candidateImage && app.candidateBitmap) ? 16 : 0);
   case WM_OVERLAY_STATE:
     return app.showFilename;
+  case WM_METADATA_STATE:
+    return app.image ? app.image->metadataFlags : 0;
   case WM_SLIDESHOW_STATE:
     return (app.slideshowDelaySeconds & 0xFF) | (app.slideshowTimerActive ? 0x100 : 0);
   case WM_HEADLESS_DELAY_NEXT:
@@ -625,7 +799,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     return 0;
   }
   case WM_KEYDOWN:
-    if (wp == 'F') {
+    if (wp == VK_TAB) {
       if (!(lp & (1L << 30))) {
         app.showFilename = !app.showFilename;
         InvalidateRect(hwnd, NULL, FALSE);
