@@ -1,0 +1,225 @@
+param([string]$ExePath = 'work\jpeg_viewer_x86.exe')
+$ErrorActionPreference = 'Stop'
+$exe = (Resolve-Path $ExePath).Path
+$image = (Resolve-Path 'work\1080p_test.jpg').Path
+$extras = @(
+    (Join-Path (Split-Path $exe) 'zz_headless_smoke_a.jpg'),
+    (Join-Path (Split-Path $exe) ('zz_headless_smoke_b_' + ('long_filename_segment_' * 4) + '.jpg'))
+)
+foreach ($extra in $extras) {
+    if (Test-Path -LiteralPath $extra) { throw "Refusing to overwrite existing file: $extra" }
+    Copy-Item -LiteralPath $image -Destination $extra
+}
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Win32Smoke {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr extra);
+    public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr extra);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int max);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr hwnd);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool CreateDirectory(string path, IntPtr securityAttributes);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool CopyFile(string existingFile, string newFile, bool failIfExists);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern uint GetFileAttributes(string path);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool DeleteFile(string path);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool RemoveDirectory(string path);
+}
+'@
+
+function Get-AppWindow([int]$processId) {
+    $script:foundWindow = [IntPtr]::Zero
+    $callback = [Win32Smoke+EnumWindowsProc] {
+        param($handle, $extraData)
+        [uint32]$owner = 0
+        [void][Win32Smoke]::GetWindowThreadProcessId($handle, [ref]$owner)
+        if ($owner -eq $processId) { $script:foundWindow = $handle; return $false }
+        return $true
+    }
+    [void][Win32Smoke]::EnumWindows($callback, [IntPtr]::Zero)
+    return $script:foundWindow
+}
+
+function Get-AppTitle([IntPtr]$window) {
+    $text = New-Object System.Text.StringBuilder 1024
+    [void][Win32Smoke]::GetWindowText($window, $text, $text.Capacity)
+    return $text.ToString()
+}
+
+function Wait-FrameReady([IntPtr]$window, [string]$indexPattern, [int]$timeoutMs = 5000) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.ElapsedMilliseconds -lt $timeoutMs) {
+        $state = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+        $title = Get-AppTitle $window
+        if (($state -band 16) -ne 0 -and $title -match $indexPattern) {
+            $rgb = [Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($rgb -eq 0) { throw "Direct2D rendered black for frame $indexPattern; title='$title'" }
+            return @{ Title = (Get-AppTitle $window); RGB = $rgb }
+        }
+        Start-Sleep -Milliseconds 20
+    }
+    throw "Timed out waiting for frame $indexPattern; title='$(Get-AppTitle $window)'"
+}
+
+function ConvertTo-ExtendedPath([string]$path) {
+    $absolute = [IO.Path]::GetFullPath($path)
+    if ($absolute.StartsWith('\\')) { return '\\?\UNC\' + $absolute.Substring(2) }
+    return '\\?\' + $absolute
+}
+
+$process = $null
+$longPathProcess = $null
+$longDir = $null
+try {
+    $process = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru
+    $window = [IntPtr]::Zero
+    $title = ''
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 100
+        $process.Refresh()
+        if ($process.HasExited) { throw "Viewer exited early with code $($process.ExitCode)" }
+        $window = Get-AppWindow $process.Id
+        if ($window -ne [IntPtr]::Zero) {
+            $title = Get-AppTitle $window
+            if ($title -match '1/3|failed') { break }
+        }
+    }
+    $fullscreen = [Win32Smoke]::SendMessage($window, 0x8005, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if ($fullscreen -ne 1) { throw 'Window is not borderless full-screen.' }
+    $initialFrame = Wait-FrameReady $window '1/3'
+    $slideshowState = [Win32Smoke]::SendMessage($window, 0x8009, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($slideshowState -band 0xFF) -ne 3 -or ($slideshowState -band 0x100) -eq 0) {
+        throw "Default slideshow is not set to 3 seconds (state=$slideshowState)."
+    }
+    $renderedRgb = $initialFrame.RGB
+    $drawCount = [Win32Smoke]::SendMessage($window, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if ($drawCount -lt 1) { throw 'Direct2D did not draw the first frame.' }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]70, [IntPtr]0)
+    if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
+        throw 'F did not enable the filename overlay.'
+    }
+    [void][Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
+
+    # A press shorter than 500 ms advances once, then stops.
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]32, [IntPtr]0)
+    [void](Wait-FrameReady $window '2/3')
+    [void][Win32Smoke]::SendMessage($window, 0x0101, [IntPtr]32, [IntPtr]0)
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]70, [IntPtr]0)
+    if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) {
+        throw 'F did not disable the filename overlay.'
+    }
+    Start-Sleep -Milliseconds 600
+    $title = Get-AppTitle $window
+    if ($title -notmatch '2/3' -or $title -match 'decoding|failed') { throw "Short Space press incorrectly started playback; title='$title'" }
+
+    # Hold Space across the 500 ms threshold while a delayed decode proves the old frame stays available.
+    [void][Win32Smoke]::SendMessage($window, 0x8007, [IntPtr]::Zero, [IntPtr]::Zero)
+    $holdStart = Get-Date
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]32, [IntPtr]0)
+    $duringDecode = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($duringDecode -band 2) -eq 0 -or ($duringDecode -band 8) -eq 0) {
+        throw "Old displayed frame was not retained during decode (state=$duringDecode)."
+    }
+    $elapsed = [int]((Get-Date) - $holdStart).TotalMilliseconds
+    if ($elapsed -lt 550) { Start-Sleep -Milliseconds (550 - $elapsed) }
+    $playbackState = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($playbackState -band 1) -eq 0) { throw 'Continuous playback did not start after a 500 ms hold.' }
+    $longFrame = Wait-FrameReady $window '3/3'
+    $nextFrame = Wait-FrameReady $window '1/3'
+    [void](Wait-FrameReady $window '2/3')
+    [void][Win32Smoke]::SendMessage($window, 0x0101, [IntPtr]32, [IntPtr]0)
+
+    # Finish the pending frame, then delete that displayed file.
+    [void](Wait-FrameReady $window '3/3')
+    $deletedPhoto = $extras[1]
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]46, [IntPtr]0)
+    if (Test-Path -LiteralPath $deletedPhoto) { throw 'Delete did not remove the displayed JPEG.' }
+    [void](Wait-FrameReady $window '1/2')
+
+    # Zero disables slideshow; 1 restarts a one-second timer.
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]48, [IntPtr]0)
+    $slideshowState = [Win32Smoke]::SendMessage($window, 0x8009, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($slideshowState -band 0xFF) -ne 0 -or ($slideshowState -band 0x100) -ne 0) {
+        throw 'Pressing 0 did not stop the slideshow timer.'
+    }
+    $stableTitle = Get-AppTitle $window
+    Start-Sleep -Milliseconds 1200
+    if ((Get-AppTitle $window) -ne $stableTitle) { throw 'Slideshow advanced after it was stopped with 0.' }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]49, [IntPtr]0)
+    $slideshowState = [Win32Smoke]::SendMessage($window, 0x8009, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($slideshowState -band 0xFF) -ne 1 -or ($slideshowState -band 0x100) -eq 0) {
+        throw 'Pressing 1 did not start a one-second slideshow timer.'
+    }
+    $timerStarted = $false
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 20
+        $state = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+        if (($state -band 2) -ne 0) { $timerStarted = $true; break }
+    }
+    if (-not $timerStarted) { throw 'One-second slideshow timer did not request the next photo.' }
+    [void](Wait-FrameReady $window '2/2')
+
+    # Left returns to the previous photo and restarts the one-second interval.
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]37, [IntPtr]0)
+    [void](Wait-FrameReady $window '1/2')
+    $slideshowState = [Win32Smoke]::SendMessage($window, 0x8009, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($slideshowState -band 0xFF) -ne 1 -or ($slideshowState -band 0x100) -eq 0) {
+        throw 'Left-arrow navigation did not restart the slideshow timer.'
+    }
+    [void][Win32Smoke]::SendMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not $process.HasExited) { Wait-Process -Id $process.Id -Timeout 10 }
+
+    # Exercise enumeration, _wfopen decoding, and DeleteFileW beyond MAX_PATH.
+    $longParent = Join-Path (Split-Path $exe) ('zz_long_path_' + [guid]::NewGuid().ToString('N'))
+    $longDir = $longParent + '\' + ('L' * 220)
+    if ($longDir.Length -le 260) { throw "Long-path fixture is only $($longDir.Length) characters." }
+    $extendedParent = ConvertTo-ExtendedPath $longParent
+    $extendedDir = ConvertTo-ExtendedPath $longDir
+    if (-not [Win32Smoke]::CreateDirectory($extendedParent, [IntPtr]::Zero)) {
+        throw "Could not create long-path parent (Win32=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+    }
+    if (-not [Win32Smoke]::CreateDirectory($extendedDir, [IntPtr]::Zero)) {
+        throw "Could not create long-path fixture directory (Win32=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+    }
+    $longPhoto = $longDir + '\long_path_fixture.jpg'
+    $extendedPhoto = ConvertTo-ExtendedPath $longPhoto
+    if (-not [Win32Smoke]::CopyFile($image, $extendedPhoto, $true)) {
+        throw "Could not copy long-path JPEG (Win32=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+    }
+    $env:JPEG_VIEWER_HEADLESS_DIR = $longDir
+    $longPathProcess = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru
+    $longWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 100
+        $longPathProcess.Refresh()
+        if ($longPathProcess.HasExited) { throw "Long-path viewer exited early with code $($longPathProcess.ExitCode)." }
+        $longWindow = Get-AppWindow $longPathProcess.Id
+        if ($longWindow -ne [IntPtr]::Zero -and (Get-AppTitle $longWindow) -match '1/1|failed') { break }
+    }
+    [void](Wait-FrameReady $longWindow '1/1')
+    [void][Win32Smoke]::SendMessage($longWindow, 0x0100, [IntPtr]46, [IntPtr]0)
+    if ([Win32Smoke]::GetFileAttributes($extendedPhoto) -ne [uint32]::MaxValue) {
+        throw 'Delete did not remove the JPEG through its extended-length path.'
+    }
+    [void][Win32Smoke]::SendMessage($longWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not $longPathProcess.HasExited) { Wait-Process -Id $longPathProcess.Id -Timeout 10 }
+    Write-Output "PASS: slideshow/navigation/deletion; long-path enumeration/decode/delete at $($longDir.Length)+ characters."
+}
+finally {
+    if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+    if ($longPathProcess -and -not $longPathProcess.HasExited) { Stop-Process -Id $longPathProcess.Id -Force }
+    Remove-Item Env:\JPEG_VIEWER_HEADLESS_DIR -ErrorAction SilentlyContinue
+    if ($longDir) {
+        $extendedPhoto = ConvertTo-ExtendedPath ($longDir + '\long_path_fixture.jpg')
+        $extendedDir = ConvertTo-ExtendedPath $longDir
+        $extendedParent = ConvertTo-ExtendedPath (Split-Path $longDir)
+        [void][Win32Smoke]::DeleteFile($extendedPhoto)
+        [void][Win32Smoke]::RemoveDirectory($extendedDir)
+        [void][Win32Smoke]::RemoveDirectory($extendedParent)
+    }
+    Remove-Item -LiteralPath $extras -Force -ErrorAction SilentlyContinue
+}
