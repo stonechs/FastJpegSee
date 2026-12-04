@@ -353,6 +353,7 @@ static DWORD WINAPI decode_worker(void *parameter)
   jpeg_read_header(&cinfo, TRUE);
   collect_exif(&cinfo, &exif);
   cinfo.out_color_space = JCS_EXT_BGRA;
+  cinfo.dct_method = JDCT_ISLOW;
   jpeg_start_decompress(&cinfo);
   if (!cinfo.output_width || !cinfo.output_height ||
       cinfo.output_width > SIZE_MAX / 4 / cinfo.output_height) {
