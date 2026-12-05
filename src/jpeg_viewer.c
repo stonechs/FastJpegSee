@@ -23,8 +23,15 @@
 #define WM_OVERLAY_STATE (WM_APP + 8)
 #define WM_SLIDESHOW_STATE (WM_APP + 9)
 #define WM_METADATA_STATE (WM_APP + 10)
+#define WM_FEATURE_STATE (WM_APP + 11)
 #define TIMER_SPACE_HOLD 1
 #define TIMER_SLIDESHOW 2
+#define MENU_TOGGLE_BACKSPACE 41003
+#define MENU_TOGGLE_NEXT_KEY 41004
+#define MENU_TOGGLE_FULLSCREEN_KEY 41005
+#define MENU_TOGGLE_RANDOM_KEY 41006
+#define MENU_TOGGLE_RANDOM_MODE 41007
+#define MENU_TOGGLE_FULLSCREEN 41008
 #define HEADLESS_WIDTH 1920
 #define HEADLESS_HEIGHT 1080
 #define IMAGE_METADATA_CHARS 512
@@ -78,6 +85,10 @@ typedef struct {
   size_t fileCapacity;
   size_t currentIndex;
   size_t displayedIndex;
+  size_t *history;
+  size_t historyCount;
+  size_t historyCapacity;
+  size_t historyPosition;
   wchar_t *displayedName;
   unsigned generation;
   Worker *workers;
@@ -96,6 +107,14 @@ typedef struct {
   int showFilename;
   int slideshowDelaySeconds;
   int slideshowTimerActive;
+  int fullscreen;
+  int randomPlayback;
+  int enableBackspace;
+  int enableNextKey;
+  int enableFullscreenKey;
+  int enableRandomKey;
+  unsigned randomState;
+  RECT windowedRect;
   unsigned successfulDraws;
 } Viewer;
 
@@ -575,7 +594,38 @@ static void update_title(HWND hwnd, const wchar_t *status)
   SetWindowTextW(hwnd, title);
 }
 
-static void show_index(HWND hwnd, size_t index)
+static void remember_index(size_t index)
+{
+  size_t newCapacity;
+  size_t *history;
+  if (app.historyCount && app.historyPosition + 1 < app.historyCount)
+    app.historyCount = app.historyPosition + 1;
+  if (app.historyCount && app.history[app.historyCount - 1] == index) {
+    app.historyPosition = app.historyCount - 1;
+    return;
+  }
+  if (app.historyCount == 4096) {
+    memmove(app.history, app.history + 1, 4095 * sizeof(*app.history));
+    app.historyCount--;
+    if (app.historyPosition) app.historyPosition--;
+  }
+  if (app.historyCount == app.historyCapacity) {
+    newCapacity = app.historyCapacity ? app.historyCapacity * 2 : 32;
+    if (newCapacity > 4096) newCapacity = 4096;
+    history = app.history
+      ? (size_t *)HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+          app.history, newCapacity * sizeof(*history))
+      : (size_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+          newCapacity * sizeof(*history));
+    if (!history) return;
+    app.history = history;
+    app.historyCapacity = newCapacity;
+  }
+  app.history[app.historyCount++] = index;
+  app.historyPosition = app.historyCount - 1;
+}
+
+static void start_index(HWND hwnd, size_t index)
 {
   DecodeTask *task;
   Worker *worker;
@@ -628,6 +678,55 @@ static void show_index(HWND hwnd, size_t index)
   }
 }
 
+static void show_index(HWND hwnd, size_t index)
+{
+  if (!app.fileCount) return;
+  index %= app.fileCount;
+  remember_index(index);
+  start_index(hwnd, index);
+}
+
+static size_t next_index(size_t base)
+{
+  unsigned value;
+  size_t candidate;
+  if (!app.fileCount) return 0;
+  if (app.fileCount == 1 || !app.randomPlayback) return (base + 1) % app.fileCount;
+  value = app.randomState;
+  value ^= value << 13;
+  value ^= value >> 17;
+  value ^= value << 5;
+  if (!value) value = 0x9E3779B9u;
+  app.randomState = value;
+  candidate = value % (app.fileCount - 1);
+  if (candidate >= base) candidate++;
+  return candidate;
+}
+
+static size_t navigation_base(void)
+{
+  if (app.decodePending) return app.currentIndex;
+  return app.image ? app.displayedIndex : app.currentIndex;
+}
+
+static void show_next_photo(HWND hwnd)
+{
+  if (app.fileCount) show_index(hwnd, next_index(navigation_base()));
+}
+
+static void show_previous_photo(HWND hwnd)
+{
+  size_t base;
+  if (!app.fileCount) return;
+  if (app.historyCount && app.historyPosition > 0) {
+    app.historyPosition--;
+    start_index(hwnd, app.history[app.historyPosition]);
+    return;
+  }
+  base = navigation_base();
+  show_index(hwnd, base ? base - 1 : app.fileCount - 1);
+}
+
 static HRESULT create_render_target(void)
 {
   D2D1_RENDER_TARGET_PROPERTIES props;
@@ -675,12 +774,100 @@ static void reset_slideshow_timer(HWND hwnd)
   }
 }
 
+static void toggle_fullscreen(HWND hwnd)
+{
+  LONG_PTR style;
+  if (app.fullscreen) {
+    style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    SetWindowLongPtrW(hwnd, GWL_STYLE,
+      (style & ~(LONG_PTR)WS_POPUP) | WS_OVERLAPPEDWINDOW);
+    SetWindowPos(hwnd, HWND_NOTOPMOST,
+      app.windowedRect.left, app.windowedRect.top,
+      app.windowedRect.right - app.windowedRect.left,
+      app.windowedRect.bottom - app.windowedRect.top,
+      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    app.fullscreen = 0;
+  } else {
+    MONITORINFO monitorInfo;
+    HMONITOR monitor;
+    GetWindowRect(hwnd, &app.windowedRect);
+    monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+    ZeroMemory(&monitorInfo, sizeof(monitorInfo));
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    if (!GetMonitorInfoW(monitor, &monitorInfo)) return;
+    style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    SetWindowLongPtrW(hwnd, GWL_STYLE,
+      (style & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
+    SetWindowPos(hwnd, HWND_TOPMOST,
+      monitorInfo.rcMonitor.left, monitorInfo.rcMonitor.top,
+      monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left,
+      monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top,
+      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    app.fullscreen = 1;
+  }
+  InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static int handle_menu_command(HWND hwnd, unsigned command)
+{
+  switch (command) {
+  case MENU_TOGGLE_BACKSPACE:
+    app.enableBackspace = !app.enableBackspace;
+    break;
+  case MENU_TOGGLE_NEXT_KEY:
+    app.enableNextKey = !app.enableNextKey;
+    break;
+  case MENU_TOGGLE_FULLSCREEN_KEY:
+    app.enableFullscreenKey = !app.enableFullscreenKey;
+    break;
+  case MENU_TOGGLE_RANDOM_KEY:
+    app.enableRandomKey = !app.enableRandomKey;
+    break;
+  case MENU_TOGGLE_RANDOM_MODE:
+    app.randomPlayback = !app.randomPlayback;
+    break;
+  case MENU_TOGGLE_FULLSCREEN:
+    toggle_fullscreen(hwnd);
+    return 1;
+  default:
+    return 0;
+  }
+  reset_slideshow_timer(hwnd);
+  return 1;
+}
+
+static void show_context_menu(HWND hwnd, int x, int y)
+{
+  HMENU menu = CreatePopupMenu();
+  UINT command;
+  if (!menu) return;
+  AppendMenuW(menu, MF_STRING | (app.enableBackspace ? MF_CHECKED : 0),
+    MENU_TOGGLE_BACKSPACE, L"Backspace: previous photo");
+  AppendMenuW(menu, MF_STRING | (app.enableNextKey ? MF_CHECKED : 0),
+    MENU_TOGGLE_NEXT_KEY, L"Right arrow: next photo");
+  AppendMenuW(menu, MF_STRING | (app.enableFullscreenKey ? MF_CHECKED : 0),
+    MENU_TOGGLE_FULLSCREEN_KEY, L"F: toggle fullscreen/window");
+  AppendMenuW(menu, MF_STRING | (app.enableRandomKey ? MF_CHECKED : 0),
+    MENU_TOGGLE_RANDOM_KEY, L"R: toggle sequential/random");
+  AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+  AppendMenuW(menu, MF_STRING | (app.randomPlayback ? MF_CHECKED : 0),
+    MENU_TOGGLE_RANDOM_MODE, L"Random playback");
+  AppendMenuW(menu, MF_STRING | (app.fullscreen ? MF_CHECKED : 0),
+    MENU_TOGGLE_FULLSCREEN, L"Fullscreen");
+  SetForegroundWindow(hwnd);
+  command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+    x, y, 0, hwnd, NULL);
+  DestroyMenu(menu);
+  PostMessageW(hwnd, WM_NULL, 0, 0);
+  if (command) SendMessageW(hwnd, WM_COMMAND, command, 0);
+}
+
 static void finish_frame(HWND hwnd)
 {
   app.framePending = 0;
   if (app.advanceAfterPaint && app.spaceHeld && app.repeatPlayback) {
     app.advanceAfterPaint = 0;
-    show_index(hwnd, app.currentIndex + 1);
+    show_next_photo(hwnd);
   } else {
     reset_slideshow_timer(hwnd);
   }
@@ -746,6 +933,7 @@ static void delete_current_photo(HWND hwnd)
   HeapFree(GetProcessHeap(), 0, app.files[deleteIndex].name);
   for (i = deleteIndex; i + 1 < app.fileCount; i++) app.files[i] = app.files[i + 1];
   app.fileCount--;
+  app.historyCount = app.historyPosition = 0;
   if (app.displayedIndex > deleteIndex) app.displayedIndex--;
   if (app.currentIndex > deleteIndex) app.currentIndex--;
   if (!app.fileCount) {
@@ -821,8 +1009,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
   case WM_DRAW_COUNT:
     return (LRESULT)app.successfulDraws;
   case WM_FULLSCREEN_STATE: {
-    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    return (style & WS_POPUP) && !(style & WS_CAPTION) && !(style & WS_THICKFRAME);
+    return app.fullscreen;
   }
   case WM_PLAYBACK_STATE:
     return (app.repeatPlayback ? 1 : 0) | (app.decodePending ? 2 : 0) |
@@ -834,6 +1021,10 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     return app.image ? app.image->metadataFlags : 0;
   case WM_SLIDESHOW_STATE:
     return (app.slideshowDelaySeconds & 0xFF) | (app.slideshowTimerActive ? 0x100 : 0);
+  case WM_FEATURE_STATE:
+    return (app.randomPlayback ? 1 : 0) |
+      (app.enableBackspace ? 2 : 0) | (app.enableNextKey ? 4 : 0) |
+      (app.enableFullscreenKey ? 8 : 0) | (app.enableRandomKey ? 16 : 0);
   case WM_HEADLESS_DELAY_NEXT:
     if (InterlockedCompareExchange(&headlessSmokeMode, 0, 0))
       InterlockedExchange(&headlessDecodeDelayMs, 700);
@@ -952,9 +1143,30 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       delete_current_photo(hwnd);
       return 0;
     }
-    if (wp == VK_LEFT && app.fileCount) {
-      size_t base = app.image ? app.displayedIndex : app.currentIndex;
-      show_index(hwnd, base ? base - 1 : app.fileCount - 1);
+    if ((wp == VK_BACK && app.enableBackspace) || wp == VK_LEFT) {
+      if (!(lp & (1L << 30))) show_previous_photo(hwnd);
+      return 0;
+    }
+    if (wp == VK_RIGHT && app.enableNextKey) {
+      show_next_photo(hwnd);
+      return 0;
+    }
+    if (wp == L'F' && app.enableFullscreenKey && !(lp & (1L << 30))) {
+      toggle_fullscreen(hwnd);
+      return 0;
+    }
+    if (wp == L'R' && app.enableRandomKey && !(lp & (1L << 30))) {
+      app.randomPlayback = !app.randomPlayback;
+      reset_slideshow_timer(hwnd);
+      return 0;
+    }
+    if (wp == VK_APPS || (wp == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000))) {
+      RECT rect;
+      POINT point;
+      GetWindowRect(hwnd, &rect);
+      point.x = rect.left + (rect.right - rect.left) / 2;
+      point.y = rect.top + (rect.bottom - rect.top) / 2;
+      show_context_menu(hwnd, point.x, point.y);
       return 0;
     }
     if (wp == VK_SPACE && app.fileCount) {
@@ -963,7 +1175,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
         app.repeatPlayback = 0;
         app.advanceAfterPaint = 0;
         SetTimer(hwnd, TIMER_SPACE_HOLD, 500, NULL);
-        show_index(hwnd, app.currentIndex + 1);
+        show_next_photo(hwnd);
       }
       return 0;
     }
@@ -979,6 +1191,27 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       return 0;
     }
     break;
+  case WM_RBUTTONUP: {
+    POINT point;
+    GetCursorPos(&point);
+    show_context_menu(hwnd, point.x, point.y);
+    return 0;
+  }
+  case WM_CONTEXTMENU: {
+    int x = (short)LOWORD(lp);
+    int y = (short)HIWORD(lp);
+    if (x == -1 && y == -1) {
+      RECT rect;
+      GetWindowRect(hwnd, &rect);
+      x = rect.left + (rect.right - rect.left) / 2;
+      y = rect.top + (rect.bottom - rect.top) / 2;
+    }
+    show_context_menu(hwnd, x, y);
+    return 0;
+  }
+  case WM_COMMAND:
+    if (handle_menu_command(hwnd, (unsigned)LOWORD(wp))) return 0;
+    break;
   case WM_KILLFOCUS:
     app.spaceHeld = 0; app.repeatPlayback = 0; app.advanceAfterPaint = 0;
     KillTimer(hwnd, TIMER_SPACE_HOLD);
@@ -990,7 +1223,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       app.repeatPlayback = 1;
       if (!app.decodePending) {
         if (app.framePending) app.advanceAfterPaint = 1;
-        else show_index(hwnd, app.currentIndex + 1);
+        else show_next_photo(hwnd);
       }
       return 0;
     }
@@ -999,8 +1232,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       app.slideshowTimerActive = 0;
       if (app.slideshowDelaySeconds > 0 && app.fileCount && !app.spaceHeld &&
           !app.decodePending && !app.framePending) {
-        size_t base = app.image ? app.displayedIndex : app.currentIndex;
-        show_index(hwnd, base + 1);
+        show_next_photo(hwnd);
       }
       return 0;
     }
@@ -1024,7 +1256,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
         } else {
           if (newBitmap) ID2D1Bitmap_Release(newBitmap);
           update_title(hwnd, L"Direct2D bitmap upload failed");
-          if (app.spaceHeld && app.repeatPlayback) show_index(hwnd, app.currentIndex + 1);
+          if (app.spaceHeld && app.repeatPlayback) show_next_photo(hwnd);
           else reset_slideshow_timer(hwnd);
         }
       }
@@ -1037,7 +1269,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     if ((unsigned)wp == app.generation) {
       app.decodePending = 0;
       update_title(hwnd, L"decode failed");
-      if (app.spaceHeld && app.repeatPlayback) show_index(hwnd, app.currentIndex + 1);
+      if (app.spaceHeld && app.repeatPlayback) show_next_photo(hwnd);
       else reset_slideshow_timer(hwnd);
     }
     return 0;
@@ -1100,7 +1332,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     EndPaint(hwnd, &ps);
     if (app.spaceHeld && app.advanceAfterPaint) {
       app.advanceAfterPaint = 0;
-      show_index(hwnd, app.currentIndex + 1);
+      show_next_photo(hwnd);
     }
     return 0;
   }
@@ -1125,6 +1357,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     while (worker) { Worker *next = worker->next; HeapFree(GetProcessHeap(), 0, worker); worker = next; }
     for (i = 0; i < app.fileCount; i++) HeapFree(GetProcessHeap(), 0, app.files[i].name);
     if (app.files) HeapFree(GetProcessHeap(), 0, app.files);
+    if (app.history) HeapFree(GetProcessHeap(), 0, app.history);
     if (app.bitmap) ID2D1Bitmap_Release(app.bitmap);
     if (app.candidateBitmap) ID2D1Bitmap_Release(app.candidateBitmap);
     if (app.target) ID2D1DCRenderTarget_Release(app.target);
@@ -1144,13 +1377,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
 {
   WNDCLASSW wc;
   HWND hwnd;
-  HMONITOR monitor;
-  MONITORINFO monitorInfo;
   MSG msg;
   int headlessSmoke = commandLine && wcsstr(commandLine, L"--headless-smoke") != NULL;
   DWORD headlessDirectoryLength;
   (void)previous; (void)show;
   app.slideshowDelaySeconds = 3;
+  app.enableBackspace = 1;
+  app.enableNextKey = 1;
+  app.enableFullscreenKey = 1;
+  app.enableRandomKey = 1;
+  app.randomState = GetTickCount() ^ 0xA341316Cu;
+  if (!app.randomState) app.randomState = 0x9E3779B9u;
   InterlockedExchange(&headlessSmokeMode, headlessSmoke);
   set_startup_image(commandLine, headlessSmoke);
   if (headlessSmoke) {
@@ -1173,20 +1410,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
   wc.lpszClassName = L"FastJpegViewerWindow";
   if (!RegisterClassW(&wc)) return 1;
-  hwnd = CreateWindowExW(0, wc.lpszClassName, L"JPEG Viewer", WS_POPUP,
-    0, 0, 1000, 700, NULL, NULL, instance, NULL);
+  hwnd = CreateWindowExW(0, wc.lpszClassName, L"JPEG Viewer",
+    headlessSmoke ? WS_POPUP : WS_OVERLAPPEDWINDOW,
+    CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, NULL, NULL, instance, NULL);
   if (!hwnd) return 1;
-  ZeroMemory(&monitorInfo, sizeof(monitorInfo));
-  monitorInfo.cbSize = sizeof(monitorInfo);
-  if (!headlessSmoke) {
-    monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-    if (GetMonitorInfoW(monitor, &monitorInfo))
-      SetWindowPos(hwnd, HWND_TOPMOST, monitorInfo.rcMonitor.left, monitorInfo.rcMonitor.top,
-        monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left,
-        monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top,
-        SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-    else ShowWindow(hwnd, SW_SHOWMAXIMIZED);
-  }
+  GetWindowRect(hwnd, &app.windowedRect);
+  if (headlessSmoke) app.fullscreen = 1;
+  else toggle_fullscreen(hwnd);
   UpdateWindow(hwnd);
   while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
   return (int)msg.wParam;
