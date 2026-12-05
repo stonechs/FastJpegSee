@@ -561,11 +561,11 @@ static void update_title(HWND hwnd, const wchar_t *status)
 {
   wchar_t title[1024];
   if (app.fileCount)
-    _snwprintf(title, 1023, L"JPEG Viewer — %u/%u — %s%s%s",
+    _snwprintf(title, 1023, L"JPEG Viewer — %u/%u — %ls%ls%ls",
       (unsigned)(app.currentIndex + 1), (unsigned)app.fileCount,
       app.files[app.currentIndex].name, status ? L" — " : L"", status ? status : L"");
   else
-    _snwprintf(title, 1023, L"JPEG Viewer — %s", status ? status : L"No JPG/JPEG files in working directory");
+    _snwprintf(title, 1023, L"JPEG Viewer — %ls", status ? status : L"No JPG/JPEG files in working directory");
   title[1023] = 0;
   SetWindowTextW(hwnd, title);
 }
@@ -779,8 +779,8 @@ static void draw_filename_overlay(HDC dc, const RECT *clientRect)
   if (clientWidth <= 0 || clientHeight <= 0) return;
   name = app.displayedName ? app.displayedName : app.files[app.currentIndex].name;
   metadata = app.image ? app.image->metadata : NULL;
-  if (metadata && metadata[0]) _snwprintf(overlayText, 1023, L"%s\n%s", name, metadata);
-  else _snwprintf(overlayText, 1023, L"%s", name);
+  if (metadata && metadata[0]) _snwprintf(overlayText, 1023, L"%ls\n%ls", name, metadata);
+  else _snwprintf(overlayText, 1023, L"%ls", name);
   overlayText[1023] = 0;
   margin = clientWidth > 100 ? 24 : 8;
   maxWidth = clientWidth / 3;

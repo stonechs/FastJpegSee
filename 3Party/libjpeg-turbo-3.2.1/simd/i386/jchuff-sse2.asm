@@ -61,6 +61,9 @@ times 1 <<  2 db  3
 times 1 <<  1 db  2
 times 1 <<  0 db  1
 times 1       db  0
+%ifdef FASTJPEG_CRINKLER_SPLIT_DATA
+    SECTION .rdata$nbits
+%endif
 GLOBAL_DATA(jpeg_nbits_table)
 EXTN(jpeg_nbits_table):
 times 1       db  0
