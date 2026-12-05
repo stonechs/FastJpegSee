@@ -26,8 +26,6 @@
 #define WM_FEATURE_STATE (WM_APP + 11)
 #define TIMER_SPACE_HOLD 1
 #define TIMER_SLIDESHOW 2
-#define MENU_TOGGLE_BACKSPACE 41003
-#define MENU_TOGGLE_NEXT_KEY 41004
 #define MENU_TOGGLE_FULLSCREEN_KEY 41005
 #define MENU_TOGGLE_RANDOM_KEY 41006
 #define MENU_TOGGLE_RANDOM_MODE 41007
@@ -109,8 +107,6 @@ typedef struct {
   int slideshowTimerActive;
   int fullscreen;
   int randomPlayback;
-  int enableBackspace;
-  int enableNextKey;
   int enableFullscreenKey;
   int enableRandomKey;
   unsigned randomState;
@@ -887,12 +883,6 @@ static void toggle_fullscreen(HWND hwnd)
 static int handle_menu_command(HWND hwnd, unsigned command)
 {
   switch (command) {
-  case MENU_TOGGLE_BACKSPACE:
-    app.enableBackspace = !app.enableBackspace;
-    break;
-  case MENU_TOGGLE_NEXT_KEY:
-    app.enableNextKey = !app.enableNextKey;
-    break;
   case MENU_TOGGLE_FULLSCREEN_KEY:
     app.enableFullscreenKey = !app.enableFullscreenKey;
     break;
@@ -917,10 +907,6 @@ static void show_context_menu(HWND hwnd, int x, int y)
   HMENU menu = CreatePopupMenu();
   UINT command;
   if (!menu) return;
-  AppendMenuW(menu, MF_STRING | (app.enableBackspace ? MF_CHECKED : 0),
-    MENU_TOGGLE_BACKSPACE, L"Backspace: previous photo");
-  AppendMenuW(menu, MF_STRING | (app.enableNextKey ? MF_CHECKED : 0),
-    MENU_TOGGLE_NEXT_KEY, L"Right arrow: next photo");
   AppendMenuW(menu, MF_STRING | (app.enableFullscreenKey ? MF_CHECKED : 0),
     MENU_TOGGLE_FULLSCREEN_KEY, L"F / Enter: toggle fullscreen/window");
   AppendMenuW(menu, MF_STRING | (app.enableRandomKey ? MF_CHECKED : 0),
@@ -1099,7 +1085,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     return (app.slideshowDelaySeconds & 0xFF) | (app.slideshowTimerActive ? 0x100 : 0);
   case WM_FEATURE_STATE:
     return (app.randomPlayback ? 1 : 0) |
-      (app.enableBackspace ? 2 : 0) | (app.enableNextKey ? 4 : 0) |
+      2 | 4 |
       (app.enableFullscreenKey ? 8 : 0) | (app.enableRandomKey ? 16 : 0);
   case WM_HEADLESS_DELAY_NEXT:
     if (InterlockedCompareExchange(&headlessSmokeMode, 0, 0))
@@ -1219,11 +1205,11 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       delete_current_photo(hwnd);
       return 0;
     }
-    if ((wp == VK_BACK && app.enableBackspace) || wp == VK_LEFT) {
+    if (wp == VK_BACK || wp == VK_LEFT) {
       if (!(lp & (1L << 30))) show_previous_photo(hwnd);
       return 0;
     }
-    if (wp == VK_RIGHT && app.enableNextKey) {
+    if (wp == VK_RIGHT) {
       show_next_photo(hwnd);
       return 0;
     }
@@ -1459,8 +1445,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   DWORD headlessDirectoryLength;
   (void)previous; (void)show;
   app.slideshowDelaySeconds = 3;
-  app.enableBackspace = 1;
-  app.enableNextKey = 1;
   app.enableFullscreenKey = 1;
   app.enableRandomKey = 1;
   app.randomState = GetTickCount() ^ 0xA341316Cu;
