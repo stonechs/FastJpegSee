@@ -774,6 +774,80 @@ static void reset_slideshow_timer(HWND hwnd)
   }
 }
 
+static void calculate_windowed_rect(HWND hwnd, RECT *windowRect)
+{
+  MONITORINFO monitorInfo;
+  RECT frame = {0, 0, 0, 0};
+  RECT outer;
+  HMONITOR monitor;
+  LONG_PTR style;
+  DWORD exStyle;
+  int imageWidth, imageHeight;
+  int workWidth, workHeight;
+  int frameWidth, frameHeight;
+  int maxClientWidth, maxClientHeight;
+  int clientWidth, clientHeight;
+  int outerWidth, outerHeight;
+  int left, top;
+
+  if (!windowRect) return;
+  monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  ZeroMemory(&monitorInfo, sizeof(monitorInfo));
+  monitorInfo.cbSize = sizeof(monitorInfo);
+  if (!GetMonitorInfoW(monitor, &monitorInfo)) return;
+
+  style = (GetWindowLongPtrW(hwnd, GWL_STYLE) & ~(LONG_PTR)WS_POPUP) |
+    WS_OVERLAPPEDWINDOW;
+  exStyle = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  AdjustWindowRectEx(&frame, (DWORD)style, GetMenu(hwnd) != NULL, exStyle);
+  frameWidth = frame.right - frame.left;
+  frameHeight = frame.bottom - frame.top;
+
+  workWidth = monitorInfo.rcWork.right - monitorInfo.rcWork.left;
+  workHeight = monitorInfo.rcWork.bottom - monitorInfo.rcWork.top;
+  maxClientWidth = workWidth * 9 / 10 - frameWidth;
+  maxClientHeight = workHeight * 9 / 10 - frameHeight;
+  if (maxClientWidth < 1 || maxClientHeight < 1) return;
+
+  if (app.image && app.image->width > 0 && app.image->height > 0) {
+    imageWidth = app.image->width;
+    imageHeight = app.image->height;
+  } else {
+    imageWidth = app.windowedRect.right - app.windowedRect.left - frameWidth;
+    imageHeight = app.windowedRect.bottom - app.windowedRect.top - frameHeight;
+    if (imageWidth < 1 || imageHeight < 1) {
+      imageWidth = 10;
+      imageHeight = 7;
+    }
+  }
+
+  if ((long long)maxClientWidth * imageHeight <=
+      (long long)maxClientHeight * imageWidth) {
+    clientWidth = maxClientWidth;
+    clientHeight = (int)(((long long)clientWidth * imageHeight + imageWidth / 2) /
+      imageWidth);
+  } else {
+    clientHeight = maxClientHeight;
+    clientWidth = (int)(((long long)clientHeight * imageWidth + imageHeight / 2) /
+      imageHeight);
+  }
+  if (clientWidth < 1 || clientHeight < 1) return;
+
+  outer.left = 0;
+  outer.top = 0;
+  outer.right = clientWidth;
+  outer.bottom = clientHeight;
+  AdjustWindowRectEx(&outer, (DWORD)style, GetMenu(hwnd) != NULL, exStyle);
+  outerWidth = outer.right - outer.left;
+  outerHeight = outer.bottom - outer.top;
+  left = monitorInfo.rcWork.left + (workWidth - outerWidth) / 2;
+  top = monitorInfo.rcWork.top + (workHeight - outerHeight) / 2;
+  windowRect->left = left;
+  windowRect->top = top;
+  windowRect->right = left + outerWidth;
+  windowRect->bottom = top + outerHeight;
+}
+
 static void toggle_fullscreen(HWND hwnd)
 {
   LONG_PTR style;
@@ -781,6 +855,7 @@ static void toggle_fullscreen(HWND hwnd)
     style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     SetWindowLongPtrW(hwnd, GWL_STYLE,
       (style & ~(LONG_PTR)WS_POPUP) | WS_OVERLAPPEDWINDOW);
+    calculate_windowed_rect(hwnd, &app.windowedRect);
     SetWindowPos(hwnd, HWND_TOP,
       app.windowedRect.left, app.windowedRect.top,
       app.windowedRect.right - app.windowedRect.left,
