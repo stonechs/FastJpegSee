@@ -8,13 +8,13 @@
 
 ## 交付文件
 
-| 架构/方式 | EXE | 大小 | SHA-256 | map | map 大小 / SHA-256 |
+| 架构/方式 | EXE | 大小 | SHA-256 | 本地 map（不上传） | map 大小 / SHA-256 |
 |---|---|---:|---|---|---|
 | x86 | `FastJpegSee-V2.0-x86.exe` | 187,392 B | `9E5E576DD62FA007F2FD897CA3FE30AE70064E7C8FFCA609CAE3C60D91E3F7A6` | `FastJpegSee-V2.0-x86.map` | 1,176,237 B / `B4C39671DC6F367892CC027A01D1199773DF9BCE26F3B426500E0ECE298564B6` |
 | x64 | `FastJpegSee-V2.0-x64.exe` | 242,688 B | `D3EF0EFC9B0C98E70B0CA7ABC4AE1D83E5AD2580ED42981EB361EA0549E2F651` | `FastJpegSee-V2.0-x64.map` | 1,746,582 B / `205E220ACC3FCF006F8DC9B2D0E58808DD95AABA2CBDCB6D993760E35B2003D2` |
 | x86 Crinkler FAST | `FastJpegSee-V2.0-x86_Crinkler.exe` | 82,440 B | `EEB6F5B10E337DEA4849A692C5F3EA8793D81EB52795108D2E9986A2271E28FB` | `FastJpegSee-V2.0-x86_Crinkler.map` | 140,357 B / `0F5D07644B3E0E2858D2781F801229D20A228AC5F34663E9DC1A83311DEC9569` |
 
-六个文件保存在 `dist/V2.0/`，并用于替换 GitHub V2.0 Release 中同名附件。Crinkler 不生成传统 linker map；其 `.map` 使用同一组 COFF 输入生成，提供输入符号布局。Crinkler 压缩报告保存在本地 `work/release-v2-crinkler/FastJpegSee-V2.0-x86_Crinkler-report.html`，未作为 Release 附件。
+六个文件保存在 `dist/V2.0/`；GitHub V2.0 Release 只上传三个 EXE，map 文件仅留在本地作为链接分析记录。Crinkler 不生成传统 linker map；其 `.map` 使用同一组 COFF 输入生成，提供输入符号布局。Crinkler 压缩报告保存在本地 `work/release-v2-crinkler/FastJpegSee-V2.0-x86_Crinkler-report.html`，未作为 Release 附件。
 
 ## 本次修复
 
@@ -39,4 +39,4 @@
 ## 发布状态
 
 - GitHub 公开仓库：[`stonechs/FastJpegSee`](https://github.com/stonechs/FastJpegSee)。
-- V2.0 版本号和标签名保持不变；本次用上述同名 EXE 和 map 原位替换旧交付件，不创建新版本标签。
+- V2.0 版本号和标签名保持不变；Release 仅包含 x86、x64、x86 Crinkler 三个 EXE，不包含 map 文件；未创建新版本标签。
