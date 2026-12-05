@@ -103,7 +103,7 @@ typedef struct {
   int framePending;
   int advanceAfterPaint;
   int showFilename;
-  int slideshowDelaySeconds;
+  int slideshowDelayCode;
   int slideshowTimerActive;
   int fullscreen;
   int randomPlayback;
@@ -761,10 +761,11 @@ static void reset_slideshow_timer(HWND hwnd)
 {
   KillTimer(hwnd, TIMER_SLIDESHOW);
   app.slideshowTimerActive = 0;
-  if (app.slideshowDelaySeconds > 0 && app.fileCount && app.image &&
+  if (app.slideshowDelayCode > 0 && app.fileCount && app.image &&
       !app.spaceHeld && !app.decodePending && !app.framePending) {
     app.slideshowTimerActive = SetTimer(hwnd, TIMER_SLIDESHOW,
-      (UINT)(app.slideshowDelaySeconds * 1000), NULL) != 0;
+      app.slideshowDelayCode == 9 ? 500U :
+        (UINT)(app.slideshowDelayCode * 1000), NULL) != 0;
   }
 }
 
@@ -882,7 +883,7 @@ static int handle_menu_command(HWND hwnd, unsigned command)
 {
   if (command >= MENU_SET_SLIDESHOW_BASE &&
       command <= MENU_SET_SLIDESHOW_BASE + 9) {
-    app.slideshowDelaySeconds = (int)(command - MENU_SET_SLIDESHOW_BASE);
+    app.slideshowDelayCode = (int)(command - MENU_SET_SLIDESHOW_BASE);
     reset_slideshow_timer(hwnd);
     return 1;
   }
@@ -913,7 +914,7 @@ static void show_context_menu(HWND hwnd, int x, int y)
   static const wchar_t *intervalLabels[10] = {
     L"0 seconds: stop", L"1 second", L"2 seconds", L"3 seconds",
     L"4 seconds", L"5 seconds", L"6 seconds", L"7 seconds",
-    L"8 seconds", L"9 seconds"
+    L"8 seconds", L"0.5 seconds"
   };
   if (!menu) return;
   slideshowMenu = CreatePopupMenu();
@@ -923,7 +924,7 @@ static void show_context_menu(HWND hwnd, int x, int y)
   AppendMenuW(menu, MF_POPUP, (UINT_PTR)slideshowMenu, L"Slideshow interval");
   for (seconds = 0; seconds <= 9; seconds++)
     AppendMenuW(slideshowMenu,
-      MF_STRING | (app.slideshowDelaySeconds == seconds ? MF_CHECKED : 0),
+      MF_STRING | (app.slideshowDelayCode == seconds ? MF_CHECKED : 0),
       MENU_SET_SLIDESHOW_BASE + (UINT)seconds, intervalLabels[seconds]);
   AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
   AppendMenuW(menu, MF_STRING | (app.randomPlayback ? MF_CHECKED : 0),
@@ -1096,7 +1097,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
   case WM_METADATA_STATE:
     return app.image ? app.image->metadataFlags : 0;
   case WM_SLIDESHOW_STATE:
-    return (app.slideshowDelaySeconds & 0xFF) | (app.slideshowTimerActive ? 0x100 : 0);
+    return (app.slideshowDelayCode & 0xFF) | (app.slideshowTimerActive ? 0x100 : 0);
   case WM_FEATURE_STATE:
     return (app.randomPlayback ? 1 : 0) |
       2 | 4 | 8 | 16;
@@ -1112,6 +1113,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     RECT bounds = {0, 0, HEADLESS_WIDTH, HEADLESS_HEIGHT};
     HRESULT hr;
     LRESULT result = 0;
+    int newFrame;
     {
       ImageData *frame = app.candidateImage ? app.candidateImage : app.image;
       ID2D1Bitmap **bitmapSlot = app.candidateImage ? &app.candidateBitmap : &app.bitmap;
@@ -1119,6 +1121,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       if (!frame || !app.target) return 0;
       if (!*bitmapSlot && FAILED(create_bitmap(frame, bitmapSlot))) return 0;
       frameBitmap = *bitmapSlot;
+      newFrame = app.framePending;
     ZeroMemory(&info, sizeof(info));
     info.bmiHeader.biSize = sizeof(info.bmiHeader);
     info.bmiHeader.biWidth = HEADLESS_WIDTH;
@@ -1153,7 +1156,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
         result = ((LRESULT)pixel[2] << 16) | ((LRESULT)pixel[1] << 8) | pixel[0];
         commit_candidate_frame(hwnd);
         draw_filename_overlay(dc, &bounds);
-        finish_frame(hwnd);
+        if (newFrame) finish_frame(hwnd);
       }
     }
     SelectObject(dc, previous);
@@ -1209,7 +1212,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     }
     if (((wp >= L'0' && wp <= L'9') || (wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9)) &&
         !(lp & (1L << 30))) {
-      app.slideshowDelaySeconds = wp >= VK_NUMPAD0
+      app.slideshowDelayCode = wp >= VK_NUMPAD0
         ? (int)(wp - VK_NUMPAD0) : (int)(wp - L'0');
       reset_slideshow_timer(hwnd);
       return 0;
@@ -1305,7 +1308,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     if (wp == TIMER_SLIDESHOW) {
       KillTimer(hwnd, TIMER_SLIDESHOW);
       app.slideshowTimerActive = 0;
-      if (app.slideshowDelaySeconds > 0 && app.fileCount && !app.spaceHeld &&
+      if (app.slideshowDelayCode > 0 && app.fileCount && !app.spaceHeld &&
           !app.decodePending && !app.framePending) {
         show_next_photo(hwnd);
       }
@@ -1384,9 +1387,10 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
         {
           HRESULT drawResult = ID2D1DCRenderTarget_EndDraw(app.target, NULL, NULL);
           if (SUCCEEDED(drawResult) && frame && frameBitmap) {
-            commit_candidate_frame(hwnd);
+            int newFrame = app.framePending;
+            if (newFrame) commit_candidate_frame(hwnd);
             draw_filename_overlay(ps.hdc, &clientRect);
-            finish_frame(hwnd);
+            if (newFrame) finish_frame(hwnd);
           }
           if (drawResult == D2DERR_RECREATE_TARGET) {
             if (app.bitmap) { ID2D1Bitmap_Release(app.bitmap); app.bitmap = NULL; }
@@ -1456,7 +1460,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   int headlessSmoke = commandLine && wcsstr(commandLine, L"--headless-smoke") != NULL;
   DWORD headlessDirectoryLength;
   (void)previous; (void)show;
-  app.slideshowDelaySeconds = 3;
+  app.slideshowDelayCode = 3;
   app.randomState = GetTickCount() ^ 0xA341316Cu;
   if (!app.randomState) app.randomState = 0x9E3779B9u;
   InterlockedExchange(&headlessSmokeMode, headlessSmoke);
