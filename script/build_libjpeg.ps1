@@ -33,7 +33,7 @@ if ($Architecture -eq 'x86') {
   $archiver = Join-Path $bin 'gcc-ar.exe'
   $ranlib = Join-Path $bin 'gcc-ranlib.exe'
   $cpuFlags = '-march=native -mtune=native'
-  $enableSse2 = 'ON'
+  $enableSse2 = 'OFF'
 }
 foreach ($tool in @($compiler, $archiver, $ranlib)) {
   if (-not (Test-Path $tool)) { throw "Required tool not found: $tool" }

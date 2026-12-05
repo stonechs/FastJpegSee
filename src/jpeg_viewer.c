@@ -111,7 +111,7 @@ static volatile LONG appClosing = 0;
 static volatile LONG headlessSmokeMode = 0;
 static volatile LONG headlessDecodeDelayMs = 0;
 static wchar_t *headlessImageDirectory;
-static wchar_t startupImagePath[32768];
+static wchar_t *startupImagePath;
 static size_t startupImageDirectoryLength;
 
 static int add_extended_path_prefix(wchar_t *path, size_t capacity)
@@ -143,7 +143,7 @@ static int get_image_directory(wchar_t *directory, size_t capacity)
     length = (DWORD)wcslen(headlessImageDirectory);
     if (length >= capacity) return 0;
     memcpy(directory, headlessImageDirectory, (length + 1) * sizeof(wchar_t));
-  } else if (startupImagePath[0]) {
+  } else if (startupImagePath && startupImagePath[0]) {
     length = (DWORD)startupImageDirectoryLength;
     if (length >= capacity) return 0;
     memcpy(directory, startupImagePath, length * sizeof(wchar_t));
@@ -472,7 +472,8 @@ static int set_startup_image(const wchar_t *commandLine, int headlessSmoke)
   const wchar_t *cursor = commandLine;
   DWORD length, attributes;
   int result;
-  startupImagePath[0] = 0;
+  if (startupImagePath) HeapFree(GetProcessHeap(), 0, startupImagePath);
+  startupImagePath = NULL;
   startupImageDirectoryLength = 0;
   if (!cursor) return 0;
   result = next_command_line_argument(&cursor, argument, sizeof(argument) / sizeof(argument[0]));
@@ -481,19 +482,23 @@ static int set_startup_image(const wchar_t *commandLine, int headlessSmoke)
     result = next_command_line_argument(&cursor, argument, sizeof(argument) / sizeof(argument[0]));
     if (result <= 0) return 0;
   }
-  length = GetFullPathNameW(argument, (DWORD)(sizeof(startupImagePath) / sizeof(startupImagePath[0])), startupImagePath, &filePart);
-  if (!length || length >= sizeof(startupImagePath) / sizeof(startupImagePath[0]) || !filePart || !is_jpeg_name(filePart)) {
-    startupImagePath[0] = 0; return 0;
+  startupImagePath = (wchar_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 32768 * sizeof(wchar_t));
+  if (!startupImagePath) return 0;
+  length = GetFullPathNameW(argument, 32768, startupImagePath, &filePart);
+  if (!length || length >= 32768 || !filePart || !is_jpeg_name(filePart)) {
+    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
   }
-  if (!add_extended_path_prefix(startupImagePath, sizeof(startupImagePath) / sizeof(startupImagePath[0]))) {
-    startupImagePath[0] = 0; return 0;
+  if (!add_extended_path_prefix(startupImagePath, 32768)) {
+    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
   }
   attributes = GetFileAttributesW(startupImagePath);
   if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-    startupImagePath[0] = 0; return 0;
+    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
   }
   separator = wcsrchr(startupImagePath, L'\\');
-  if (!separator || separator == startupImagePath) { startupImagePath[0] = 0; return 0; }
+  if (!separator || separator == startupImagePath) {
+    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
+  }
   startupImageDirectoryLength = (size_t)(separator - startupImagePath + 1);
   return 1;
 }
@@ -897,7 +902,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     HANDLE find;
     size_t initialIndex = 0;
     size_t directoryLen;
-    const wchar_t *startupName = startupImagePath[0] &&
+    const wchar_t *startupName = startupImagePath && startupImagePath[0] &&
       !(headlessSmokeMode && headlessImageDirectory && headlessImageDirectory[0])
         ? startupImagePath + startupImageDirectoryLength : NULL;
     if (!get_image_directory(pattern, 32768)) {
@@ -1128,6 +1133,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     free_image(app.candidateImage);
     if (app.displayedName) HeapFree(GetProcessHeap(), 0, app.displayedName);
     if (headlessImageDirectory) HeapFree(GetProcessHeap(), 0, headlessImageDirectory);
+    if (startupImagePath) HeapFree(GetProcessHeap(), 0, startupImagePath);
     PostQuitMessage(0); return 0;
   }
   }
