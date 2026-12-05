@@ -73,6 +73,7 @@ public static class Win32Smoke {
 '@
 
 [Win32Smoke]::CreateExifJpeg($image, $extras[0])
+[IO.File]::SetLastWriteTime($extras[0], [DateTime]::Now.AddHours(1))
 
 function Get-AppWindow([int]$processId) {
     $script:foundWindow = [IntPtr]::Zero
@@ -141,20 +142,18 @@ try {
     $renderedRgb = $initialFrame.RGB
     $drawCount = [Win32Smoke]::SendMessage($window, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if ($drawCount -lt 1) { throw 'Direct2D did not draw the first frame.' }
-    if ([Win32Smoke]::SendMessage($window, 0x800A, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
-        throw 'The JPEG dimension metadata was not prepared for the overlay.'
-    }
+    $metadataState = [Win32Smoke]::SendMessage($window, 0x800A, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    if (($metadataState -band 1) -eq 0) { throw "The JPEG dimension metadata was not prepared for the overlay (state=$metadataState)." }
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]9, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
         throw 'Tab did not enable the filename and metadata overlay.'
     }
+    if (($metadataState -band 11) -ne 11) { throw "EXIF camera/ISO metadata was not parsed for the newest image (state=$metadataState)." }
     [void][Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]::Zero, [IntPtr]::Zero)
 
     # A press shorter than 500 ms advances once, then stops.
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]32, [IntPtr]0)
     [void](Wait-FrameReady $window '2/3')
-    $metadataState = [Win32Smoke]::SendMessage($window, 0x800A, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-    if (($metadataState -band 11) -ne 11) { throw "EXIF camera/ISO metadata was not parsed (state=$metadataState)." }
     [void][Win32Smoke]::SendMessage($window, 0x0101, [IntPtr]32, [IntPtr]0)
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]9, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) {
@@ -183,7 +182,9 @@ try {
 
     # Finish the pending frame, then delete that displayed file.
     [void](Wait-FrameReady $window '3/3')
-    $deletedPhoto = $extras[1]
+    $displayedTitle = Get-AppTitle $window
+    $deletedName = $displayedTitle.Split(' ')[-1]
+    $deletedPhoto = Join-Path $imageDirectory $deletedName
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]46, [IntPtr]0)
     if (Test-Path -LiteralPath $deletedPhoto) { throw 'Delete did not remove the displayed JPEG.' }
     [void](Wait-FrameReady $window '1/2')

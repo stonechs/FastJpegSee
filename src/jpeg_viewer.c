@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <dxgiformat.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -60,6 +61,11 @@ typedef struct ImageMessage {
   ImageData *image;
 } ImageMessage;
 
+typedef struct {
+  wchar_t *name;
+  FILETIME modified;
+} ImageFile;
+
 typedef struct Worker {
   HANDLE thread;
   volatile LONG cancel;
@@ -67,8 +73,9 @@ typedef struct Worker {
 } Worker;
 
 typedef struct {
-  wchar_t **files;
+  ImageFile *files;
   size_t fileCount;
+  size_t fileCapacity;
   size_t currentIndex;
   size_t displayedIndex;
   wchar_t *displayedName;
@@ -104,6 +111,8 @@ static volatile LONG appClosing = 0;
 static volatile LONG headlessSmokeMode = 0;
 static volatile LONG headlessDecodeDelayMs = 0;
 static wchar_t *headlessImageDirectory;
+static wchar_t startupImagePath[32768];
+static size_t startupImageDirectoryLength;
 
 static int add_extended_path_prefix(wchar_t *path, size_t capacity)
 {
@@ -134,6 +143,11 @@ static int get_image_directory(wchar_t *directory, size_t capacity)
     length = (DWORD)wcslen(headlessImageDirectory);
     if (length >= capacity) return 0;
     memcpy(directory, headlessImageDirectory, (length + 1) * sizeof(wchar_t));
+  } else if (startupImagePath[0]) {
+    length = (DWORD)startupImageDirectoryLength;
+    if (length >= capacity) return 0;
+    memcpy(directory, startupImagePath, length * sizeof(wchar_t));
+    directory[length] = 0;
   } else {
     length = GetCurrentDirectoryW((DWORD)capacity, directory);
     if (!length || length >= capacity) return 0;
@@ -411,29 +425,136 @@ static int is_jpeg_name(const wchar_t *name)
   return dot && (!_wcsicmp(dot, L".jpg") || !_wcsicmp(dot, L".jpeg"));
 }
 
-static void add_file(const wchar_t *name)
+static int next_command_line_argument(const wchar_t **cursor, wchar_t *argument, size_t capacity)
+{
+  const wchar_t *p = *cursor;
+  size_t length = 0;
+  int quoted = 0;
+  while (*p == L' ' || *p == L'\t') p++;
+  if (!*p) { *cursor = p; return 0; }
+  while (*p && (quoted || (*p != L' ' && *p != L'\t'))) {
+    size_t backslashes = 0;
+    while (*p == L'\\') { backslashes++; p++; }
+    if (*p == L'"') {
+      size_t emit = backslashes / 2;
+      while (emit--) {
+        if (length + 1 >= capacity) return -1;
+        argument[length++] = L'\\';
+      }
+      if (backslashes & 1) {
+        if (length + 1 >= capacity) return -1;
+        argument[length++] = L'"';
+      } else {
+        quoted = !quoted;
+      }
+      p++;
+    } else {
+      while (backslashes) {
+        backslashes--;
+        if (length + 1 >= capacity) return -1;
+        argument[length++] = L'\\';
+      }
+      if (*p && (quoted || (*p != L' ' && *p != L'\t'))) {
+        if (length + 1 >= capacity) return -1;
+        argument[length++] = *p++;
+      }
+    }
+  }
+  argument[length] = 0;
+  *cursor = p;
+  return 1;
+}
+
+static int set_startup_image(const wchar_t *commandLine, int headlessSmoke)
+{
+  wchar_t argument[32768];
+  wchar_t *filePart = NULL, *separator;
+  const wchar_t *cursor = commandLine;
+  DWORD length, attributes;
+  int result;
+  startupImagePath[0] = 0;
+  startupImageDirectoryLength = 0;
+  if (!cursor) return 0;
+  result = next_command_line_argument(&cursor, argument, sizeof(argument) / sizeof(argument[0]));
+  if (result <= 0) return 0;
+  if (headlessSmoke && !_wcsicmp(argument, L"--headless-smoke")) {
+    result = next_command_line_argument(&cursor, argument, sizeof(argument) / sizeof(argument[0]));
+    if (result <= 0) return 0;
+  }
+  length = GetFullPathNameW(argument, (DWORD)(sizeof(startupImagePath) / sizeof(startupImagePath[0])), startupImagePath, &filePart);
+  if (!length || length >= sizeof(startupImagePath) / sizeof(startupImagePath[0]) || !filePart || !is_jpeg_name(filePart)) {
+    startupImagePath[0] = 0; return 0;
+  }
+  if (!add_extended_path_prefix(startupImagePath, sizeof(startupImagePath) / sizeof(startupImagePath[0]))) {
+    startupImagePath[0] = 0; return 0;
+  }
+  attributes = GetFileAttributesW(startupImagePath);
+  if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    startupImagePath[0] = 0; return 0;
+  }
+  separator = wcsrchr(startupImagePath, L'\\');
+  if (!separator || separator == startupImagePath) { startupImagePath[0] = 0; return 0; }
+  startupImageDirectoryLength = (size_t)(separator - startupImagePath + 1);
+  return 1;
+}
+
+static void add_file(const wchar_t *name, const FILETIME *modified)
 {
   size_t n = app.fileCount;
+  size_t newCapacity;
   wchar_t *copy = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, (wcslen(name) + 1) * sizeof(wchar_t));
-  wchar_t **files;
+  ImageFile *files;
   if (!copy) return;
   wcscpy(copy, name);
-  files = app.files
-    ? (wchar_t **)HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, app.files, (n + 1) * sizeof(wchar_t *))
-    : (wchar_t **)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (n + 1) * sizeof(wchar_t *));
-  if (!files) { HeapFree(GetProcessHeap(), 0, copy); return; }
-  app.files = files;
-  app.files[app.fileCount++] = copy;
+  if (n == app.fileCapacity) {
+    newCapacity = app.fileCapacity ? app.fileCapacity * 2 : 64;
+    if (newCapacity < app.fileCapacity || newCapacity > (size_t)-1 / sizeof(ImageFile)) {
+      HeapFree(GetProcessHeap(), 0, copy); return;
+    }
+    files = app.files
+      ? (ImageFile *)HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, app.files, newCapacity * sizeof(ImageFile))
+      : (ImageFile *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, newCapacity * sizeof(ImageFile));
+    if (!files) { HeapFree(GetProcessHeap(), 0, copy); return; }
+    app.files = files;
+    app.fileCapacity = newCapacity;
+  }
+  app.files[app.fileCount].name = copy;
+  if (modified) app.files[app.fileCount].modified = *modified;
+  else {
+    WIN32_FILE_ATTRIBUTE_DATA attributes;
+    wchar_t fullPath[32768];
+    size_t directoryLength;
+    if (get_image_directory(fullPath, sizeof(fullPath) / sizeof(fullPath[0])) &&
+        (directoryLength = wcslen(fullPath)) + wcslen(name) < sizeof(fullPath) / sizeof(fullPath[0])) {
+      wcscpy(fullPath + directoryLength, name);
+    } else {
+      fullPath[0] = 0;
+    }
+    if (fullPath[0] && GetFileAttributesExW(fullPath, GetFileExInfoStandard, &attributes))
+      app.files[app.fileCount].modified = attributes.ftLastWriteTime;
+  }
+  app.fileCount++;
+}
+
+static int compare_files(const void *left, const void *right)
+{
+  const ImageFile *a = (const ImageFile *)left;
+  const ImageFile *b = (const ImageFile *)right;
+  int timeOrder = CompareFileTime(&b->modified, &a->modified);
+  return timeOrder ? timeOrder : _wcsicmp(a->name, b->name);
 }
 
 static void sort_files(void)
 {
-  size_t i, j;
+  qsort(app.files, app.fileCount, sizeof(*app.files), compare_files);
+}
+
+static size_t find_file_index(const wchar_t *name)
+{
+  size_t i;
   for (i = 0; i < app.fileCount; i++)
-    for (j = i + 1; j < app.fileCount; j++)
-      if (_wcsicmp(app.files[i], app.files[j]) > 0) {
-        wchar_t *tmp = app.files[i]; app.files[i] = app.files[j]; app.files[j] = tmp;
-      }
+    if (!_wcsicmp(app.files[i].name, name)) return i;
+  return app.fileCount;
 }
 
 static void update_title(HWND hwnd, const wchar_t *status)
@@ -442,7 +563,7 @@ static void update_title(HWND hwnd, const wchar_t *status)
   if (app.fileCount)
     _snwprintf(title, 1023, L"JPEG Viewer — %u/%u — %s%s%s",
       (unsigned)(app.currentIndex + 1), (unsigned)app.fileCount,
-      app.files[app.currentIndex], status ? L" — " : L"", status ? status : L"");
+      app.files[app.currentIndex].name, status ? L" — " : L"", status ? status : L"");
   else
     _snwprintf(title, 1023, L"JPEG Viewer — %s", status ? status : L"No JPG/JPEG files in working directory");
   title[1023] = 0;
@@ -480,7 +601,7 @@ static void show_index(HWND hwnd, size_t index)
     app.decodePending = 0; update_title(hwnd, L"image path too long"); return;
   }
   directoryLen = wcslen(imageDirectory);
-  nameLen = wcslen(app.files[app.currentIndex]);
+  nameLen = wcslen(app.files[app.currentIndex].name);
   if (directoryLen + nameLen >= sizeof(task->path) / sizeof(task->path[0])) {
     HeapFree(GetProcessHeap(), 0, worker); HeapFree(GetProcessHeap(), 0, task);
     app.decodePending = 0; update_title(hwnd, L"image path too long"); return;
@@ -489,7 +610,7 @@ static void show_index(HWND hwnd, size_t index)
   task->generation = app.generation;
   task->worker = worker;
   memcpy(task->path, imageDirectory, directoryLen * sizeof(wchar_t));
-  memcpy(task->path + directoryLen, app.files[app.currentIndex], (nameLen + 1) * sizeof(wchar_t));
+  memcpy(task->path + directoryLen, app.files[app.currentIndex].name, (nameLen + 1) * sizeof(wchar_t));
   worker->next = app.workers;
   app.workers = worker;
   app.active = worker;
@@ -569,10 +690,10 @@ static void commit_candidate_frame(HWND hwnd)
   app.bitmap = app.candidateBitmap;
   app.displayedIndex = app.currentIndex;
   {
-    size_t length = wcslen(app.files[app.currentIndex]);
+    size_t length = wcslen(app.files[app.currentIndex].name);
     wchar_t *name = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, (length + 1) * sizeof(wchar_t));
     if (name) {
-      wcscpy(name, app.files[app.currentIndex]);
+      wcscpy(name, app.files[app.currentIndex].name);
       if (app.displayedName) HeapFree(GetProcessHeap(), 0, app.displayedName);
       app.displayedName = name;
     }
@@ -603,13 +724,13 @@ static void delete_current_photo(HWND hwnd)
     return;
   }
   directoryLen = wcslen(path);
-  nameLen = wcslen(app.files[deleteIndex]);
+  nameLen = wcslen(app.files[deleteIndex].name);
   if (directoryLen + nameLen >= 32768) {
     update_title(hwnd, L"delete failed");
     if (restartPending) show_index(hwnd, app.currentIndex);
     return;
   }
-  memcpy(path + directoryLen, app.files[deleteIndex], (nameLen + 1) * sizeof(wchar_t));
+  memcpy(path + directoryLen, app.files[deleteIndex].name, (nameLen + 1) * sizeof(wchar_t));
   if (!DeleteFileW(path)) {
     update_title(hwnd, L"delete failed");
     if (restartPending) show_index(hwnd, app.currentIndex);
@@ -617,7 +738,7 @@ static void delete_current_photo(HWND hwnd)
     return;
   }
 
-  HeapFree(GetProcessHeap(), 0, app.files[deleteIndex]);
+  HeapFree(GetProcessHeap(), 0, app.files[deleteIndex].name);
   for (i = deleteIndex; i + 1 < app.fileCount; i++) app.files[i] = app.files[i + 1];
   app.fileCount--;
   if (app.displayedIndex > deleteIndex) app.displayedIndex--;
@@ -636,6 +757,7 @@ static void delete_current_photo(HWND hwnd)
     free_image(app.image); app.image = NULL;
     if (app.displayedName) { HeapFree(GetProcessHeap(), 0, app.displayedName); app.displayedName = NULL; }
     if (app.files) { HeapFree(GetProcessHeap(), 0, app.files); app.files = NULL; }
+    app.fileCapacity = 0;
     app.currentIndex = app.displayedIndex = 0;
     update_title(hwnd, NULL);
     InvalidateRect(hwnd, NULL, FALSE);
@@ -655,7 +777,7 @@ static void draw_filename_overlay(HDC dc, const RECT *clientRect)
   clientWidth = clientRect->right - clientRect->left;
   clientHeight = clientRect->bottom - clientRect->top;
   if (clientWidth <= 0 || clientHeight <= 0) return;
-  name = app.displayedName ? app.displayedName : app.files[app.currentIndex];
+  name = app.displayedName ? app.displayedName : app.files[app.currentIndex].name;
   metadata = app.image ? app.image->metadata : NULL;
   if (metadata && metadata[0]) _snwprintf(overlayText, 1023, L"%s\n%s", name, metadata);
   else _snwprintf(overlayText, 1023, L"%s", name);
@@ -773,7 +895,11 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     wchar_t pattern[32768];
     WIN32_FIND_DATAW fd;
     HANDLE find;
+    size_t initialIndex = 0;
     size_t directoryLen;
+    const wchar_t *startupName = startupImagePath[0] &&
+      !(headlessSmokeMode && headlessImageDirectory && headlessImageDirectory[0])
+        ? startupImagePath + startupImageDirectoryLength : NULL;
     if (!get_image_directory(pattern, 32768)) {
       update_title(hwnd, L"image path too long");
       return 0;
@@ -787,13 +913,19 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     pattern[directoryLen + 1] = 0;
     find = FindFirstFileW(pattern, &fd);
     if (find != INVALID_HANDLE_VALUE) {
-      do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && is_jpeg_name(fd.cFileName)) add_file(fd.cFileName); }
+      do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && is_jpeg_name(fd.cFileName)) add_file(fd.cFileName, &fd.ftLastWriteTime); }
       while (FindNextFileW(find, &fd));
       FindClose(find);
     }
+    if (startupName && find_file_index(startupName) == app.fileCount)
+      add_file(startupName, NULL);
     sort_files();
+    if (startupName) {
+      size_t selectedIndex = find_file_index(startupName);
+      if (selectedIndex < app.fileCount) initialIndex = selectedIndex;
+    }
     if (FAILED(create_render_target())) update_title(hwnd, L"Direct2D initialization failed");
-    if (app.fileCount) show_index(hwnd, 0); else update_title(hwnd, NULL);
+    if (app.fileCount) show_index(hwnd, initialIndex); else update_title(hwnd, NULL);
     return 0;
   }
   case WM_KEYDOWN:
@@ -986,7 +1118,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     }
     worker = app.workers;
     while (worker) { Worker *next = worker->next; HeapFree(GetProcessHeap(), 0, worker); worker = next; }
-    for (i = 0; i < app.fileCount; i++) HeapFree(GetProcessHeap(), 0, app.files[i]);
+    for (i = 0; i < app.fileCount; i++) HeapFree(GetProcessHeap(), 0, app.files[i].name);
     if (app.files) HeapFree(GetProcessHeap(), 0, app.files);
     if (app.bitmap) ID2D1Bitmap_Release(app.bitmap);
     if (app.candidateBitmap) ID2D1Bitmap_Release(app.candidateBitmap);
@@ -1014,6 +1146,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   (void)previous; (void)show;
   app.slideshowDelaySeconds = 3;
   InterlockedExchange(&headlessSmokeMode, headlessSmoke);
+  set_startup_image(commandLine, headlessSmoke);
   if (headlessSmoke) {
     headlessDirectoryLength = GetEnvironmentVariableW(L"JPEG_VIEWER_HEADLESS_DIR",
       headlessImageDirectory, (DWORD)(sizeof(headlessImageDirectory) / sizeof(headlessImageDirectory[0])));
