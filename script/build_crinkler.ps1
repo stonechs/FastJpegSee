@@ -27,7 +27,7 @@ $staticLibrary = Join-Path $libraryBuildDirectory 'jpeg-static.lib'
 $outputExe = Join-Path $outputDirectory "FastJpegSee-$versionDirectory-x86_Crinkler.exe"
 $outputMap = Join-Path $outputDirectory "FastJpegSee-$versionDirectory-x86_Crinkler.map"
 $report = Join-Path $buildDirectory "FastJpegSee-$versionDirectory-x86_Crinkler-report.html"
-if (-not $ReuseFile) { $ReuseFile = Join-Path $buildDirectory 'FastJpegSee-V2.0-reuse-compact.reuse' }
+if (-not $ReuseFile) { $ReuseFile = Join-Path $PSScriptRoot 'FastJpegSee-V2.0-reuse-compact.reuse' }
 
 foreach ($path in @($clang, $crinkler, $linker, $compatHeader, $d2dHeaders, $staticLibrary, $ReuseFile)) {
   if (-not (Test-Path $path)) { throw "Crinkler prerequisite missing: $path" }

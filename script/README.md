@@ -35,6 +35,6 @@ libjpeg-turbo 源码增加了默认开启的 `FASTJPEG_ENABLE_ENCODER_SIMD` 和 
 
 ## Crinkler
 
-Crinkler 是单独的发布阶段长时间构建，不由常规脚本自动启动。先运行 `powershell -NoProfile -ExecutionPolicy Bypass -File script\build_crinkler_libjpeg.ps1` 构建当前源码配置的 COFF 静态库，再运行 `powershell -NoProfile -ExecutionPolicy Bypass -File script\build_crinkler.ps1 -Version 2.0`。后者固定 FAST 参数、`/REUSEMODE:ALL`、CRT DLL 重定向、依赖库和 map 输出，并检查所有 Code 分区都小于 65,536 B。通过 `-ReuseFile` 指定经验证的完整分区映射。常规 x86/x64 Release 不依赖 Crinkler。
+Crinkler 是单独的发布阶段长时间构建，不由常规脚本自动启动。编译脚本与正式分区映射 `FastJpegSee-V2.0-reuse-compact.reuse` 一并保存在本目录。先运行 `powershell -NoProfile -ExecutionPolicy Bypass -File script\build_crinkler_libjpeg.ps1` 构建当前源码配置的 COFF 静态库，再运行 `powershell -NoProfile -ExecutionPolicy Bypass -File script\build_crinkler.ps1 -Version 2.0`。后者默认读取本目录中的完整 reuse 映射，固定 FAST 参数、`/REUSEMODE:ALL`、CRT DLL 重定向、依赖库和 map 输出，并检查所有 Code 分区都小于 65,536 B。更新 Crinkler 输入后，先按新输入重新验证并更新该映射，再提交映射文件。常规 x86/x64 Release 不依赖 Crinkler。
 
 Crinkler 限制每个代码分区不超过 64 KB。每次更新输入对象或 reuse 文件后，必须检查 `work/release-v2-crinkler/crinkler-fast.log` 中所有 Code 分区大小；不能用 `REUSEMODE:PARTS` 覆盖已拆分的完整映射。
