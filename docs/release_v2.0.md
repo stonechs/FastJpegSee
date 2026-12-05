@@ -2,7 +2,7 @@
 
 日期：2026-12-05
 
-标签：`V2.0`（本地标签，准备推送；尚未推送）
+标签：[`V2.0`](https://github.com/stonechs/FastJpegSee/releases/tag/V2.0)（GitHub Release 已发布）
 
 内部构建版本：`VERSION=2.0`
 
@@ -14,7 +14,7 @@
 | x64 | `FastJpegSee-V2.0-x64.exe` | 258,560 B | `8D9DFD0A413991496CAB4F29C1980312A56E355799FD4301853EA1B591A642CC` | `FastJpegSee-V2.0-x64.map` (1,744,574 B, `2E29D358281A5A8AA9E74E12BADE13C41648C82CDAF3B67AAEE2C6C850FE994F`) |
 | x86 Crinkler FAST | `FastJpegSee-V2.0-x86_Crinkler.exe` | 82,418 B | `04BC924CD70B58A82F9B69C7E306F55B2D4CA337382C87F95CE4D4273B555E2B` | `FastJpegSee-V2.0-x86_Crinkler.map` (256,644 B, `86141BD186611A6C7A51D94DCC3D0A5FE16146148849C939CC931B325BCED58E`) |
 
-正式输出位于本地 `dist/`，该目录不纳入 Git。x86 和 x64 的 map 来自对应 GCC 链接。Crinkler 不生成传统 `.map`；其 `.map` 是同一组 COFF 输入经 MSVC 链接时生成的输入符号布局，Crinkler 实际压缩报告保存在本地 `work/release-v2-crinkler/FastJpegSee-V2.0-x86_Crinkler-report.html`（42,055,150 B）。
+正式输出保存在本地 `dist/`，并已作为六个附件上传到 GitHub V2.0 Release。x86 和 x64 的 map 来自对应 GCC 链接。Crinkler 不生成传统 `.map`；其 `.map` 是同一组 COFF 输入经 MSVC 链接时生成的输入符号布局，Crinkler 实际压缩报告保存在本地 `work/release-v2-crinkler/FastJpegSee-V2.0-x86_Crinkler-report.html`（42,055,150 B），未附在 Release 中。
 
 ## 构建配置
 
@@ -30,8 +30,7 @@
 
 PE 检查：三种产物均为预期架构且无 `.reloc`。x86 常规版 DllCharacteristics 为 `0x0400`（NO_SEH）；x64 常规版也为 `0x0400`，并含 `.pdata`/`.xdata`；Crinkler 版 DllCharacteristics 为 `0`。
 
-## 推送准备状态
+## 发布状态
 
-- GitHub 公开仓库：`https://github.com/stonechs/FastJpegSee`，本地 `origin` 已设置。
-- 三个 EXE 和 map 仍只在本地 `dist/`；尚未上传到 GitHub。
-- Git 历史、V2.0 标签和发布说明已准备；本次工作未执行 `git push`。
+- GitHub 公开仓库：[`stonechs/FastJpegSee`](https://github.com/stonechs/FastJpegSee)；`main`、正式版本标签和 V2.0 Release 已发布。
+- V2.0 Release 包含三个架构版本的 EXE 及对应 map；GitHub 返回的六个附件 SHA-256 与本记录一致。

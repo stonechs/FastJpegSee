@@ -13,6 +13,6 @@ FastJpegSee 是一个使用 C、libjpeg-turbo 和 Direct2D 编写的 Windows 全
 
 ## V2.0 构建
 
-正式构建包括 x86、x64 和 Crinkler x86。EXE 与链接 map 保存在本地 `dist/`；构建选项、大小、哈希和无头验证结果见 [`docs/release_v2.0.md`](docs/release_v2.0.md)。
+正式构建包括 x86、x64 和 Crinkler x86；三个版本的 EXE 与链接 map 可从 [GitHub V2.0 Release](https://github.com/stonechs/FastJpegSee/releases/tag/V2.0) 下载。构建选项、大小、哈希和无头验证结果见 [`docs/release_v2.0.md`](docs/release_v2.0.md)。
 
 源码使用 libjpeg-turbo 3.2.1；其许可证和上游说明位于 [`3Party/libjpeg-turbo-3.2.1/`](3Party/libjpeg-turbo-3.2.1/)。
