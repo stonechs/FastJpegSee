@@ -135,11 +135,8 @@ static int get_image_directory(wchar_t *directory, size_t capacity)
     if (length >= capacity) return 0;
     memcpy(directory, headlessImageDirectory, (length + 1) * sizeof(wchar_t));
   } else {
-    length = GetModuleFileNameW(NULL, directory, (DWORD)capacity);
+    length = GetCurrentDirectoryW((DWORD)capacity, directory);
     if (!length || length >= capacity) return 0;
-    directory[length] = 0;
-    while (length && directory[length - 1] != L'\\' && directory[length - 1] != L'/') length--;
-    if (!length) return 0;
     directory[length] = 0;
   }
   length = (DWORD)wcslen(directory);
@@ -447,7 +444,7 @@ static void update_title(HWND hwnd, const wchar_t *status)
       (unsigned)(app.currentIndex + 1), (unsigned)app.fileCount,
       app.files[app.currentIndex], status ? L" — " : L"", status ? status : L"");
   else
-    _snwprintf(title, 1023, L"JPEG Viewer — %s", status ? status : L"No JPG/JPEG files beside exe");
+    _snwprintf(title, 1023, L"JPEG Viewer — %s", status ? status : L"No JPG/JPEG files in working directory");
   title[1023] = 0;
   SetWindowTextW(hwnd, title);
 }

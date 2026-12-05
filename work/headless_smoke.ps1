@@ -1,10 +1,11 @@
-param([string]$ExePath = 'work\jpeg_viewer_x86.exe')
+param([string]$ExePath = 'work\jpeg_viewer_x86.exe', [string]$WorkingDirectory = '')
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path $ExePath).Path
 $image = (Resolve-Path 'work\1080p_test.jpg').Path
+$imageDirectory = if ($WorkingDirectory) { (Resolve-Path $WorkingDirectory).Path } else { Split-Path $exe }
 $extras = @(
-    (Join-Path (Split-Path $exe) 'zz_headless_smoke_a.jpg'),
-    (Join-Path (Split-Path $exe) ('zz_headless_smoke_b_' + ('long_filename_segment_' * 4) + '.jpg'))
+    (Join-Path $imageDirectory 'zz_headless_smoke_a.jpg'),
+    (Join-Path $imageDirectory ('zz_headless_smoke_b_' + ('long_filename_segment_' * 4) + '.jpg'))
 )
 foreach ($extra in $extras) {
     if (Test-Path -LiteralPath $extra) { throw "Refusing to overwrite existing file: $extra" }
@@ -117,7 +118,7 @@ $process = $null
 $longPathProcess = $null
 $longDir = $null
 try {
-    $process = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru
+    $process = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory $imageDirectory -WindowStyle Hidden -PassThru
     $window = [IntPtr]::Zero
     $title = ''
     for ($i = 0; $i -lt 100; $i++) {
@@ -221,7 +222,7 @@ try {
     if (-not $process.HasExited) { Wait-Process -Id $process.Id -Timeout 10 }
 
     # Exercise enumeration, _wfopen decoding, and DeleteFileW beyond MAX_PATH.
-    $longParent = Join-Path (Split-Path $exe) ('zz_long_path_' + [guid]::NewGuid().ToString('N'))
+    $longParent = Join-Path $imageDirectory ('zz_long_path_' + [guid]::NewGuid().ToString('N'))
     $longDir = $longParent + '\' + ('L' * 220)
     if ($longDir.Length -le 260) { throw "Long-path fixture is only $($longDir.Length) characters." }
     $extendedParent = ConvertTo-ExtendedPath $longParent
@@ -238,7 +239,7 @@ try {
         throw "Could not copy long-path JPEG (Win32=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
     }
     $env:JPEG_VIEWER_HEADLESS_DIR = $longDir
-    $longPathProcess = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru
+    $longPathProcess = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory $imageDirectory -WindowStyle Hidden -PassThru
     $longWindow = [IntPtr]::Zero
     for ($i = 0; $i -lt 100; $i++) {
         Start-Sleep -Milliseconds 100
