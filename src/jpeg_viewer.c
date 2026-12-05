@@ -26,10 +26,10 @@
 #define WM_FEATURE_STATE (WM_APP + 11)
 #define TIMER_SPACE_HOLD 1
 #define TIMER_SLIDESHOW 2
-#define MENU_TOGGLE_FULLSCREEN_KEY 41005
-#define MENU_TOGGLE_RANDOM_KEY 41006
 #define MENU_TOGGLE_RANDOM_MODE 41007
 #define MENU_TOGGLE_FULLSCREEN 41008
+#define MENU_TOGGLE_OVERLAY 41009
+#define MENU_SET_SLIDESHOW_BASE 41100
 #define HEADLESS_WIDTH 1920
 #define HEADLESS_HEIGHT 1080
 #define IMAGE_METADATA_CHARS 512
@@ -107,8 +107,6 @@ typedef struct {
   int slideshowTimerActive;
   int fullscreen;
   int randomPlayback;
-  int enableFullscreenKey;
-  int enableRandomKey;
   unsigned randomState;
   RECT windowedRect;
   unsigned successfulDraws;
@@ -882,13 +880,17 @@ static void toggle_fullscreen(HWND hwnd)
 
 static int handle_menu_command(HWND hwnd, unsigned command)
 {
+  if (command >= MENU_SET_SLIDESHOW_BASE &&
+      command <= MENU_SET_SLIDESHOW_BASE + 9) {
+    app.slideshowDelaySeconds = (int)(command - MENU_SET_SLIDESHOW_BASE);
+    reset_slideshow_timer(hwnd);
+    return 1;
+  }
   switch (command) {
-  case MENU_TOGGLE_FULLSCREEN_KEY:
-    app.enableFullscreenKey = !app.enableFullscreenKey;
-    break;
-  case MENU_TOGGLE_RANDOM_KEY:
-    app.enableRandomKey = !app.enableRandomKey;
-    break;
+  case MENU_TOGGLE_OVERLAY:
+    app.showFilename = !app.showFilename;
+    InvalidateRect(hwnd, NULL, FALSE);
+    return 1;
   case MENU_TOGGLE_RANDOM_MODE:
     app.randomPlayback = !app.randomPlayback;
     break;
@@ -905,12 +907,24 @@ static int handle_menu_command(HWND hwnd, unsigned command)
 static void show_context_menu(HWND hwnd, int x, int y)
 {
   HMENU menu = CreatePopupMenu();
+  HMENU slideshowMenu;
   UINT command;
+  int seconds;
+  static const wchar_t *intervalLabels[10] = {
+    L"0 seconds: stop", L"1 second", L"2 seconds", L"3 seconds",
+    L"4 seconds", L"5 seconds", L"6 seconds", L"7 seconds",
+    L"8 seconds", L"9 seconds"
+  };
   if (!menu) return;
-  AppendMenuW(menu, MF_STRING | (app.enableFullscreenKey ? MF_CHECKED : 0),
-    MENU_TOGGLE_FULLSCREEN_KEY, L"F / Enter: toggle fullscreen/window");
-  AppendMenuW(menu, MF_STRING | (app.enableRandomKey ? MF_CHECKED : 0),
-    MENU_TOGGLE_RANDOM_KEY, L"R: toggle sequential/random");
+  slideshowMenu = CreatePopupMenu();
+  if (!slideshowMenu) { DestroyMenu(menu); return; }
+  AppendMenuW(menu, MF_STRING | (app.showFilename ? MF_CHECKED : 0),
+    MENU_TOGGLE_OVERLAY, L"Show filename and metadata (Tab)");
+  AppendMenuW(menu, MF_POPUP, (UINT_PTR)slideshowMenu, L"Slideshow interval");
+  for (seconds = 0; seconds <= 9; seconds++)
+    AppendMenuW(slideshowMenu,
+      MF_STRING | (app.slideshowDelaySeconds == seconds ? MF_CHECKED : 0),
+      MENU_SET_SLIDESHOW_BASE + (UINT)seconds, intervalLabels[seconds]);
   AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
   AppendMenuW(menu, MF_STRING | (app.randomPlayback ? MF_CHECKED : 0),
     MENU_TOGGLE_RANDOM_MODE, L"Random playback");
@@ -1085,8 +1099,7 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     return (app.slideshowDelaySeconds & 0xFF) | (app.slideshowTimerActive ? 0x100 : 0);
   case WM_FEATURE_STATE:
     return (app.randomPlayback ? 1 : 0) |
-      2 | 4 |
-      (app.enableFullscreenKey ? 8 : 0) | (app.enableRandomKey ? 16 : 0);
+      2 | 4 | 8 | 16;
   case WM_HEADLESS_DELAY_NEXT:
     if (InterlockedCompareExchange(&headlessSmokeMode, 0, 0))
       InterlockedExchange(&headlessDecodeDelayMs, 700);
@@ -1213,12 +1226,11 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       show_next_photo(hwnd);
       return 0;
     }
-    if ((wp == L'F' || wp == VK_RETURN) && app.enableFullscreenKey &&
-        !(lp & (1L << 30))) {
+    if ((wp == L'F' || wp == VK_RETURN) && !(lp & (1L << 30))) {
       toggle_fullscreen(hwnd);
       return 0;
     }
-    if (wp == L'R' && app.enableRandomKey && !(lp & (1L << 30))) {
+    if (wp == L'R' && !(lp & (1L << 30))) {
       app.randomPlayback = !app.randomPlayback;
       reset_slideshow_timer(hwnd);
       return 0;
@@ -1445,8 +1457,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   DWORD headlessDirectoryLength;
   (void)previous; (void)show;
   app.slideshowDelaySeconds = 3;
-  app.enableFullscreenKey = 1;
-  app.enableRandomKey = 1;
   app.randomState = GetTickCount() ^ 0xA341316Cu;
   if (!app.randomState) app.randomState = 0x9E3779B9u;
   InterlockedExchange(&headlessSmokeMode, headlessSmoke);
