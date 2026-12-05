@@ -254,7 +254,12 @@ try {
         throw 'Delete did not remove the JPEG through its extended-length path.'
     }
     [void][Win32Smoke]::SendMessage($longWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-    if (-not $longPathProcess.HasExited) { Wait-Process -Id $longPathProcess.Id -Timeout 10 }
+    if (-not $longPathProcess.HasExited) {
+        try { Wait-Process -Id $longPathProcess.Id -Timeout 10 -ErrorAction Stop }
+        catch {
+            if (Get-Process -Id $longPathProcess.Id -ErrorAction SilentlyContinue) { throw }
+        }
+    }
     Write-Output "PASS: Tab filename/metadata overlay; slideshow/navigation/deletion; long-path enumeration/decode/delete at $($longDir.Length)+ characters."
 }
 finally {

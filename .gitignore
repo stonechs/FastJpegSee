@@ -6,6 +6,8 @@
 /build/
 /dist/
 /fordel/
+/project_status.md
+/decisions.md
 
 # Compiled outputs
 *.exe
