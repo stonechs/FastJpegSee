@@ -19,11 +19,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File script\build_release.ps1 -Ar
 
 如果静态库已按相同配置构建，可传入 `-SkipLibraryBuild` 只重链查看器。常规链接不会调用 Crinkler。
 
-## 当前裁剪状态
+## SIMD 裁剪选项
 
-这套脚本关闭高精度、无损、缩放 IDCT 和算术编码，并使用 GCC LTO 归档工具；但当前 libjpeg-turbo 源码没有编码 SIMD / SSE2 构建开关，所以 CMake 仍会编译整组 SIMD 汇编。链接器会丢弃未引用的编码对象节，但解码端运行时分派仍将 MMX、SSE2、AVX2 路径链接进 EXE。要裁掉 SSE2，需先把相应源码特性宏和 CMake 选项并入；仅传编译宏或调整链接参数不会关闭 `jsimd.c` 对这些解码实现的引用。
+libjpeg-turbo 源码增加了默认开启的 `FASTJPEG_ENABLE_ENCODER_SIMD` 和 `FASTJPEG_ENABLE_SSE2` CMake 选项。关闭编码 SIMD 会同时屏蔽 `jsimd.c` 压缩分派并从 NASM 输入列表移除对应汇编；关闭 SSE2 会屏蔽其运行时分派并移除 SSE2 汇编。选项默认开启，普通上游式构建行为不变。
 
-2026-12-05 验证构建：x86 269,824 B，x64 328,192 B；两者无头冒烟通过。x86 map 中保留 MMX 解码代码 12,704 B、SSE2 解码代码 16,064 B、AVX2 解码代码 15,008 B；x64 保留 SSE2 18,528 B、AVX2 17,664 B。`jchuff-sse2.asm` 的 64 KB Huffman 编码表在 map 中地址为 `0`，没有进入 EXE。当前 x86 `.data` 仍包含 64 KB 的静态启动路径缓冲，因此新 EXE 仍比原 V2.0 大约 14 KB；x64 约 328 KB。
+正式查看器构建关闭编码 SIMD；x86 还关闭 SSE2、保留 MMX 和 AVX2 解码路径；x64 保留 SSE2 与 AVX2（SSE2 是 x64 的基础路径）。选项传入点集中在 `build_libjpeg.ps1`。LTO 归档使用匹配架构的 `gcc-ar` / `gcc-ranlib`。
+
+2026-12-05 未裁剪脚本构建为 x86 269,824 B、x64 328,192 B；加入宏后 x86 为 252,928 B（减少 16,896 B），x64 仍为 328,192 B。最终 map 确认 x86 SSE2 和编码 SIMD 未链接，MMX/AVX2 保留；x64 编码 SIMD 未链接，SSE2/AVX2 保留。两架构无头冒烟通过。`.data` 中 64 KB 静态启动路径缓冲仍是独立的体积增量。
 
 ## 静态 libjpeg-turbo
 

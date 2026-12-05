@@ -113,6 +113,7 @@ init_simd(j_common_ptr cinfo)
 }
 
 
+#if !defined(FASTJPEG_DISABLE_ENCODER_SIMD)
 HIDDEN unsigned int
 jsimd_set_rgb_ycc(j_compress_ptr cinfo)
 {
@@ -234,6 +235,7 @@ jsimd_color_convert(j_compress_ptr cinfo, JSAMPARRAY input_buf,
   cinfo->cconvert->color_convert_simd(cinfo->image_width, input_buf,
                                       output_buf, output_row, num_rows);
 }
+#endif
 
 
 HIDDEN unsigned int
@@ -326,6 +328,7 @@ jsimd_color_deconvert(j_decompress_ptr cinfo, JSAMPIMAGE input_buf,
 }
 
 
+#if !defined(FASTJPEG_DISABLE_ENCODER_SIMD)
 HIDDEN unsigned int
 jsimd_set_h2v1_downsample(j_compress_ptr cinfo)
 {
@@ -449,6 +452,7 @@ jsimd_h2v2_downsample(j_compress_ptr cinfo, jpeg_component_info *compptr,
                                           compptr->width_in_blocks, input_data,
                                           output_data);
 }
+#endif
 
 
 HIDDEN unsigned int
@@ -860,6 +864,7 @@ jsimd_h2v2_merged_upsample(j_decompress_ptr cinfo, JSAMPIMAGE input_buf,
 }
 
 
+#if !defined(FASTJPEG_DISABLE_ENCODER_SIMD)
 HIDDEN unsigned int
 jsimd_set_convsamp(j_compress_ptr cinfo, convsamp_method_ptr *method)
 {
@@ -1146,6 +1151,7 @@ jsimd_set_quantize_float(j_compress_ptr cinfo,
 
   return JSIMD_NONE;
 }
+#endif
 
 
 HIDDEN unsigned int
@@ -1432,6 +1438,7 @@ jsimd_idct_4x4(j_decompress_ptr cinfo, jpeg_component_info *compptr,
 }
 
 
+#if !defined(FASTJPEG_DISABLE_ENCODER_SIMD)
 HIDDEN unsigned int
 jsimd_set_huff_encode_one_block(j_compress_ptr cinfo)
 {
@@ -1515,3 +1522,4 @@ jsimd_set_encode_mcu_AC_refine_prepare(j_compress_ptr cinfo,
 
   return JSIMD_NONE;
 }
+#endif

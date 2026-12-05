@@ -251,6 +251,10 @@ option(FASTJPEG_ENABLE_LOSSLESS
   "Include lossless JPEG coding in the static libjpeg target" TRUE)
 option(FASTJPEG_ENABLE_SCALED_IDCT
   "Include scaled IDCT output in the static libjpeg target" TRUE)
+option(FASTJPEG_ENABLE_ENCODER_SIMD
+  "Include SIMD routines used only by JPEG compression" TRUE)
+option(FASTJPEG_ENABLE_SSE2
+  "Include SSE2 SIMD routines in the static libjpeg target" TRUE)
 option(REQUIRE_SIMD
   "Generate a fatal error if SIMD extensions are not available for this platform (default is to fall back to a non-SIMD build)"
   FALSE)
@@ -718,6 +722,12 @@ endif()
 
 if(WITH_SIMD)
   add_subdirectory(simd)
+  if(NOT FASTJPEG_ENABLE_ENCODER_SIMD)
+    target_compile_definitions(simd PRIVATE FASTJPEG_DISABLE_ENCODER_SIMD)
+  endif()
+  if(NOT FASTJPEG_ENABLE_SSE2)
+    target_compile_definitions(simd PRIVATE FASTJPEG_DISABLE_SSE2)
+  endif()
 else()
   message(STATUS "SIMD extensions: None (WITH_SIMD = ${WITH_SIMD})")
   set(SIMD_ARCHITECTURE NONE)

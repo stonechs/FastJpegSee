@@ -163,6 +163,13 @@ else()
     i386/jfdctint-avx2.asm i386/jidctint-avx2.asm i386/jquanti-avx2.asm)
 endif()
 
+if(NOT FASTJPEG_ENABLE_SSE2)
+  list(FILTER SIMD_SOURCES EXCLUDE REGEX "-sse2\\.asm$")
+endif()
+if(NOT FASTJPEG_ENABLE_ENCODER_SIMD)
+  list(FILTER SIMD_SOURCES EXCLUDE REGEX "/jc(color|gray|huff|phuff|sample)|/j(fdct|quant[fi]).*\\.asm$")
+endif()
+
 if(MSVC_IDE)
   set(OBJDIR "${CMAKE_CURRENT_BINARY_DIR}/$(Configuration)")
   string(REGEX REPLACE " " ";" CMAKE_ASM_NASM_FLAGS "${CMAKE_ASM_NASM_FLAGS}")

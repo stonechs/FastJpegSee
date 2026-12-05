@@ -39,7 +39,11 @@
 #define JSIMD_MMX        0x01
 #define JSIMD_3DNOW      0x02
 #define JSIMD_SSE        0x04
+#if defined(FASTJPEG_DISABLE_SSE2)
+#define JSIMD_SSE2       JSIMD_NONE
+#else
 #define JSIMD_SSE2       0x08
+#endif
 #define JSIMD_NEON       0x10
 #define JSIMD_RVV        0x20
 #define JSIMD_ALTIVEC    0x40

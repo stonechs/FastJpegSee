@@ -26,12 +26,14 @@ if ($Architecture -eq 'x86') {
   $archiver = Join-Path $bin 'i686-w64-mingw32-gcc-ar.exe'
   $ranlib = Join-Path $bin 'i686-w64-mingw32-gcc-ranlib.exe'
   $cpuFlags = '-march=i686 -mtune=generic'
+  $enableSse2 = 'OFF'
 } else {
   $bin = Split-Path (Get-Command x86_64-w64-mingw32-gcc.exe -ErrorAction Stop).Source
   $compiler = Join-Path $bin 'x86_64-w64-mingw32-gcc.exe'
   $archiver = Join-Path $bin 'gcc-ar.exe'
   $ranlib = Join-Path $bin 'gcc-ranlib.exe'
   $cpuFlags = '-march=native -mtune=native'
+  $enableSse2 = 'ON'
 }
 foreach ($tool in @($compiler, $archiver, $ranlib)) {
   if (-not (Test-Path $tool)) { throw "Required tool not found: $tool" }
@@ -54,6 +56,8 @@ try {
     '-DWITH_TURBOJPEG=OFF' '-DWITH_TOOLS=OFF' '-DWITH_TESTS=OFF' `
     '-DWITH_ARITH_ENC=OFF' '-DWITH_ARITH_DEC=OFF' `
     '-DWITH_SIMD=ON' '-DWITH_SIMDE=OFF' `
+    '-DFASTJPEG_ENABLE_ENCODER_SIMD=OFF' `
+    "-DFASTJPEG_ENABLE_SSE2=$enableSse2" `
     '-DFASTJPEG_ENABLE_HIGH_PRECISION=OFF' `
     '-DFASTJPEG_ENABLE_LOSSLESS=OFF' `
     '-DFASTJPEG_ENABLE_SCALED_IDCT=OFF'
