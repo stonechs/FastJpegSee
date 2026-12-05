@@ -781,7 +781,7 @@ static void toggle_fullscreen(HWND hwnd)
     style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     SetWindowLongPtrW(hwnd, GWL_STYLE,
       (style & ~(LONG_PTR)WS_POPUP) | WS_OVERLAPPEDWINDOW);
-    SetWindowPos(hwnd, HWND_NOTOPMOST,
+    SetWindowPos(hwnd, HWND_TOP,
       app.windowedRect.left, app.windowedRect.top,
       app.windowedRect.right - app.windowedRect.left,
       app.windowedRect.bottom - app.windowedRect.top,
@@ -805,7 +805,8 @@ static void toggle_fullscreen(HWND hwnd)
       SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     app.fullscreen = 1;
   }
-  InvalidateRect(hwnd, NULL, FALSE);
+  RedrawWindow(hwnd, NULL, NULL,
+    RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
 static int handle_menu_command(HWND hwnd, unsigned command)
@@ -846,7 +847,7 @@ static void show_context_menu(HWND hwnd, int x, int y)
   AppendMenuW(menu, MF_STRING | (app.enableNextKey ? MF_CHECKED : 0),
     MENU_TOGGLE_NEXT_KEY, L"Right arrow: next photo");
   AppendMenuW(menu, MF_STRING | (app.enableFullscreenKey ? MF_CHECKED : 0),
-    MENU_TOGGLE_FULLSCREEN_KEY, L"F: toggle fullscreen/window");
+    MENU_TOGGLE_FULLSCREEN_KEY, L"F / Enter: toggle fullscreen/window");
   AppendMenuW(menu, MF_STRING | (app.enableRandomKey ? MF_CHECKED : 0),
     MENU_TOGGLE_RANDOM_KEY, L"R: toggle sequential/random");
   AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
@@ -1151,7 +1152,8 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
       show_next_photo(hwnd);
       return 0;
     }
-    if (wp == L'F' && app.enableFullscreenKey && !(lp & (1L << 30))) {
+    if ((wp == L'F' || wp == VK_RETURN) && app.enableFullscreenKey &&
+        !(lp & (1L << 30))) {
       toggle_fullscreen(hwnd);
       return 0;
     }
