@@ -43,7 +43,7 @@ foreach ($arch in $architectures) {
   ) + $cpuFlags + @(
     '-flto', '-ffunction-sections', '-fdata-sections',
     '-fno-stack-protector', '-fno-unwind-tables',
-    '-fno-asynchronous-unwind-tables', '-municode',
+    '-fno-asynchronous-unwind-tables', '-mwindows', '-municode',
     '-DUNICODE', '-D_UNICODE',
     '-DFASTJPEG_DISABLE_ALT_IDCT',
     '-DFASTJPEG_DISABLE_HIGH_PRECISION',
