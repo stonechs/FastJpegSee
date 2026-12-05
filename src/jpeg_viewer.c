@@ -764,7 +764,8 @@ static void reset_slideshow_timer(HWND hwnd)
   if (app.slideshowDelayCode > 0 && app.fileCount && app.image &&
       !app.spaceHeld && !app.decodePending && !app.framePending) {
     app.slideshowTimerActive = SetTimer(hwnd, TIMER_SLIDESHOW,
-      app.slideshowDelayCode == 9 ? 500U :
+      app.slideshowDelayCode == 8 ? 250U :
+        app.slideshowDelayCode == 9 ? 500U :
         (UINT)(app.slideshowDelayCode * 1000), NULL) != 0;
   }
 }
@@ -912,9 +913,9 @@ static void show_context_menu(HWND hwnd, int x, int y)
   UINT command;
   int seconds;
   static const wchar_t *intervalLabels[10] = {
-    L"0 seconds: stop", L"1 second", L"2 seconds", L"3 seconds",
-    L"4 seconds", L"5 seconds", L"6 seconds", L"7 seconds",
-    L"8 seconds", L"0.5 seconds"
+    L"0: Stop", L"1: 1 second", L"2: 2 seconds", L"3: 3 seconds",
+    L"4: 4 seconds", L"5: 5 seconds", L"6: 6 seconds", L"7: 7 seconds",
+    L"8: 0.25 seconds", L"9: 0.5 seconds"
   };
   if (!menu) return;
   slideshowMenu = CreatePopupMenu();
