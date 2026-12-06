@@ -81,11 +81,16 @@ JPEG-STATIC.LIB|30:.text:_jpeg_finish_decompress
 JPEG-STATIC.LIB|31:.text:_jpeg_start_decompress
 JPEG-STATIC.LIB|31:.text:_output_pass_setup
 JPEG-STATIC.LIB|31:.text:_jpeg_read_scanlines
+JPEG_VIEWER_RELEASE_V2.OBJ:.text:_toggle_fullscreen
+JPEG_VIEWER_RELEASE_V2.OBJ:.text:_show_next_photo
+JPEG_VIEWER_RELEASE_V2.OBJ:.text:_show_context_menu
+JPEG_VIEWER_RELEASE_V2.OBJ:.text:_start_index
+JPEG_VIEWER_RELEASE_V2.OBJ:.text:_navigation_base
+MSVCRT.LIB|1251:.text$mn:__aulldiv
 
 # Code2 sections
 CRINKLER_ENTRY.OBJ:.text:_CrinklerEntry@0
 MSVCRT.LIB|1245:.text$mn:__chkstk
-JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:__xmm@000003e8000000000000000080000000
 JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:__xmm@3f0000003f0000003f0000003f000000
 JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:__xmm@00200001fffffbc80000078000000028
 JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:__xmm@00000000000000004487000044f00000
@@ -267,6 +272,8 @@ JPEG-STATIC.LIB|39:.text:_reset_input_controller
 JPEG-STATIC.LIB|39:.text:_start_input_pass
 JPEG-STATIC.LIB|39:.text:_finish_input_pass
 JPEG-STATIC.LIB|40:.text:_jinit_d_main_controller
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:__xmm@000002bc000003e88000000080000000
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:_show_context_menu.intervalLabels
 JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:___const._window_proc@16.bounds
 JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:___const._window_proc@16.clearColor.1
 
@@ -589,6 +596,20 @@ JPEG-STATIC.LIB|59:.rdata:??_C@_0P@PHBGDKEG@JSIMD_FORCEMMX?$AA@
 JPEG-STATIC.LIB|59:.rdata:??_C@_0BB@KHFJMBMK@JSIMD_FORCE3DNOW?$AA@
 JPEG-STATIC.LIB|59:.rdata:??_C@_0BA@OHEECEEG@JSIMD_FORCENONE?$AA@
 JPEG-STATIC.LIB|59:.rdata:??_C@_0BA@JCOFJOCI@JSIMD_NOHUFFENC?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BA@GLCIALKM@?$AA0?$AA?3?$AA?5?$AAS?$AAt?$AAo?$AAp?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BI@OIPHBBJO@?$AA1?$AA?3?$AA?5?$AA1?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BK@KBAGMANB@?$AA2?$AA?3?$AA?5?$AA2?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BK@CDHMFNAA@?$AA3?$AA?3?$AA?5?$AA3?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BK@BKPLIALF@?$AA4?$AA?3?$AA?5?$AA4?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BK@JIIBBNGE@?$AA5?$AA?3?$AA?5?$AA5?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BK@MFHPLNFG@?$AA6?$AA?3?$AA?5?$AA6?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BK@EHAFCAIH@?$AA7?$AA?3?$AA?5?$AA7?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1CA@FBOHBMMJ@?$AA8?$AA?3?$AA?5?$AA0?$AA?4?$AA2?$AA5?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BO@CGDAKDEO@?$AA9?$AA?3?$AA?5?$AA0?$AA?4?$AA5?$AA?5?$AAs?$AAe?$AAc?$AAo?$AAn?$AAd?$AAs?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1EC@DMPCOMJF@?$AAS?$AAh?$AAo?$AAw?$AA?5?$AAf?$AAi?$AAl?$AAe?$AAn?$AAa?$AAm?$AAe?$AA?5?$AAa?$AAn?$AAd?$AA?5?$AAm?$AAe?$AAt?$AAa?$AAd?$AAa?$AAt?$AAa?$AA?5?$AA?$CI?$AAT?$AAa?$AAb?$AA?$CJ@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1CG@NGILGPKH@?$AAS?$AAl?$AAi?$AAd?$AAe?$AAs?$AAh?$AAo?$AAw?$AA?5?$AAi?$AAn?$AAt?$AAe?$AAr?$AAv?$AAa?$AAl?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1CA@IEOLAFCP@?$AAR?$AAa?$AAn?$AAd?$AAo?$AAm?$AA?5?$AAp?$AAl?$AAa?$AAy?$AAb?$AAa?$AAc?$AAk?$AA?$AA@
+JPEG_VIEWER_RELEASE_V2.OBJ:.rdata:??_C@_1BG@EOMFJOKP@?$AAF?$AAu?$AAl?$AAl?$AAs?$AAc?$AAr?$AAe?$AAe?$AAn?$AA?$AA@
 
 # Uninitialized sections
 ImportListHunk:_ImportList
