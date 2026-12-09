@@ -33,7 +33,7 @@ foreach ($arch in $architectures) {
   $exe = Join-Path $outputDirectory "FastJpegSee-$versionDirectory-$archSuffix$suffix.exe"
   $map = Join-Path $outputDirectory "FastJpegSee-$versionDirectory-$archSuffix$suffix.map"
   $testFlags = if ($HeadlessTest) { @('-DFASTJPEG_HEADLESS_TEST') } else { @() }
-  $compileFlags = @('-O3', '-DNDEBUG') + $cpuFlags + $testFlags + @(
+  $compileFlags = @('-Oz', '-DNDEBUG') + $cpuFlags + $testFlags + @(
     '-flto', '-ffunction-sections', '-fdata-sections',
     '-fno-stack-protector', '-fno-unwind-tables',
     '-fno-asynchronous-unwind-tables', '-mwindows', '-municode',

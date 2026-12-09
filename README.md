@@ -14,9 +14,9 @@ FastJpegSee 是一个使用 C、Windows Imaging Component（WIC）和 Direct2D �
 - 右键菜单可切换文件名/Meta 叠层、选择幻灯片间隔，并切换随机播放或全屏。
 - `Delete` 删除当前照片。
 
-## V2.0.9
+## V2.0.10
 
-x86、x64 和 x86 Crinkler FAST EXE 与 map 位于 `dist/V2.0.9/`。WIC 解码和像素格式处理路径见 [`docs/wic_processing.md`](docs/wic_processing.md)，构建与回归状态见 [`docs/project_status.md`](docs/project_status.md)。
+x86、x64 和 x86 Crinkler FAST EXE 与 map 位于 `dist/V2.0.10/`。WIC 解码和像素格式处理路径见 [`docs/wic_processing.md`](docs/wic_processing.md)，构建与回归状态见 [`docs/project_status.md`](docs/project_status.md)。
 
 从项目根目录运行 `script\build_release.ps1 -Architecture all` 可构建常规版本；使用 `-HeadlessTest` 会在 `work/` 生成含无头测试钩子的回归版本。
 

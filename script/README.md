@@ -10,7 +10,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File script\build_release.ps1 -Ar
 
 支持 `x86`、`x64` 或 `all`。版本默认读取根目录 `VERSION`；可通过 `-Version` 覆盖。正式构建保留 map，链接 WIC、COM、Direct2D 系统库，不链接 libjpeg-turbo。使用 `-HeadlessTest` 可在 `work/` 生成带测试钩子的构建；该选项不写入 `dist/`。
 
-构建参数包括 `-O3`、LTO、函数/数据分节、关闭栈保护与 unwind 表、关闭最终 PE relocation，并使用 `-mwindows`。x86/x64 编译器与架构参数集中在 `build_release.ps1`。
+构建参数包括 `-Oz`（以体积为优先）、LTO、函数/数据分节、关闭栈保护与 unwind 表、关闭最终 PE relocation，并使用 `-mwindows`。x86/x64 编译器与架构参数集中在 `build_release.ps1`。
 
 ## WIC 处理路径
 
