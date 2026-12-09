@@ -5,16 +5,19 @@
 #include <windows.h>
 #include <d2d1.h>
 #include <dxgiformat.h>
+#include <wincodec.h>
+#include <objbase.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
-#include <jpeglib.h>
-#include <setjmp.h>
 #include <wchar.h>
 
 #define WM_IMAGE_READY (WM_APP + 1)
 #define WM_DECODE_FAILED (WM_APP + 2)
+#ifdef FASTJPEG_HEADLESS_TEST
 #define WM_DRAW_COUNT (WM_APP + 3)
 #define WM_HEADLESS_DRAW_TEST (WM_APP + 4)
 #define WM_FULLSCREEN_STATE (WM_APP + 5)
@@ -24,24 +27,20 @@
 #define WM_SLIDESHOW_STATE (WM_APP + 9)
 #define WM_METADATA_STATE (WM_APP + 10)
 #define WM_FEATURE_STATE (WM_APP + 11)
+#define HEADLESS_WIDTH 1920
+#define HEADLESS_HEIGHT 1080
+#endif
 #define TIMER_SPACE_HOLD 1
 #define TIMER_SLIDESHOW 2
 #define MENU_TOGGLE_RANDOM_MODE 41007
 #define MENU_TOGGLE_FULLSCREEN 41008
 #define MENU_TOGGLE_OVERLAY 41009
 #define MENU_SET_SLIDESHOW_BASE 41100
-#define HEADLESS_WIDTH 1920
-#define HEADLESS_HEIGHT 1080
 #define IMAGE_METADATA_CHARS 512
 #define IMAGE_META_DIMENSIONS 1
 #define IMAGE_META_CAMERA 2
 #define IMAGE_META_DATETIME 4
 #define IMAGE_META_EXPOSURE 8
-
-typedef struct {
-  struct jpeg_error_mgr pub;
-  jmp_buf jump;
-} JpegError;
 
 typedef struct {
   unsigned char *pixels;
@@ -51,9 +50,6 @@ typedef struct {
 } ImageData;
 
 typedef struct {
-  const unsigned char *tiff;
-  size_t length;
-  int littleEndian;
   char make[64], model[96], dateTime[32], lens[96];
   unsigned iso;
   unsigned haveIso;
@@ -109,7 +105,9 @@ typedef struct {
   int randomPlayback;
   unsigned randomState;
   RECT windowedRect;
+#ifdef FASTJPEG_HEADLESS_TEST
   unsigned successfulDraws;
+#endif
 } Viewer;
 
 typedef struct {
@@ -121,9 +119,11 @@ typedef struct {
 
 static Viewer app;
 static volatile LONG appClosing = 0;
+#ifdef FASTJPEG_HEADLESS_TEST
 static volatile LONG headlessSmokeMode = 0;
 static volatile LONG headlessDecodeDelayMs = 0;
 static wchar_t *headlessImageDirectory;
+#endif
 static wchar_t *startupImagePath;
 static size_t startupImageDirectoryLength;
 
@@ -152,11 +152,14 @@ static int get_image_directory(wchar_t *directory, size_t capacity)
 {
   DWORD length;
   size_t i;
+#ifdef FASTJPEG_HEADLESS_TEST
   if (headlessSmokeMode && headlessImageDirectory && headlessImageDirectory[0]) {
     length = (DWORD)wcslen(headlessImageDirectory);
     if (length >= capacity) return 0;
     memcpy(directory, headlessImageDirectory, (length + 1) * sizeof(wchar_t));
-  } else if (startupImagePath && startupImagePath[0]) {
+  } else
+#endif
+  if (startupImagePath && startupImagePath[0]) {
     length = (DWORD)startupImageDirectoryLength;
     if (length >= capacity) return 0;
     memcpy(directory, startupImagePath, length * sizeof(wchar_t));
@@ -179,11 +182,38 @@ static int get_image_directory(wchar_t *directory, size_t capacity)
   return 1;
 }
 
-static void jpeg_error_exit(j_common_ptr cinfo)
+#ifdef FASTJPEG_CRINKLER
+static HMODULE ole32_module(void)
 {
-  JpegError *err = (JpegError *)cinfo->err;
-  longjmp(err->jump, 1);
+  HMODULE module = GetModuleHandleW(L"ole32.dll");
+  return module ? module : LoadLibraryW(L"ole32.dll");
 }
+
+static HRESULT viewer_co_initialize_ex(LPVOID reserved, DWORD concurrency)
+{
+  typedef HRESULT (WINAPI *Proc)(LPVOID, DWORD);
+  Proc proc = (Proc)GetProcAddress(ole32_module(), "CoInitializeEx");
+  return proc ? proc(reserved, concurrency) : HRESULT_FROM_WIN32(GetLastError());
+}
+
+static void viewer_co_uninitialize(void)
+{
+  typedef void (WINAPI *Proc)(void);
+  Proc proc = (Proc)GetProcAddress(ole32_module(), "CoUninitialize");
+  if (proc) proc();
+}
+
+static HRESULT viewer_prop_variant_clear(PROPVARIANT *value)
+{
+  typedef HRESULT (WINAPI *Proc)(PROPVARIANT *);
+  Proc proc = (Proc)GetProcAddress(ole32_module(), "PropVariantClear");
+  return proc ? proc(value) : HRESULT_FROM_WIN32(GetLastError());
+}
+#else
+#define viewer_co_initialize_ex CoInitializeEx
+#define viewer_co_uninitialize CoUninitialize
+#define viewer_prop_variant_clear PropVariantClear
+#endif
 
 static void free_image(ImageData *image)
 {
@@ -193,98 +223,92 @@ static void free_image(ImageData *image)
   }
 }
 
-static unsigned exif_u16(const ExifInfo *exif, size_t offset)
+static void metadata_string(IWICMetadataQueryReader *reader, const wchar_t *path,
+                            char *output, size_t capacity)
 {
-  const unsigned char *p = exif->tiff + offset;
-  return exif->littleEndian ? (unsigned)p[0] | ((unsigned)p[1] << 8)
-                            : ((unsigned)p[0] << 8) | (unsigned)p[1];
-}
-
-static unsigned exif_u32(const ExifInfo *exif, size_t offset)
-{
-  const unsigned char *p = exif->tiff + offset;
-  if (exif->littleEndian)
-    return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
-  return ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | (unsigned)p[3];
-}
-
-static void exif_ascii(const ExifInfo *exif, const unsigned char *entry, char *out, size_t capacity)
-{
-  unsigned count = exif_u32(exif, (size_t)(entry - exif->tiff) + 4);
-  unsigned offset = count <= 4 ? (unsigned)(entry + 8 - exif->tiff)
-                                : exif_u32(exif, (size_t)(entry - exif->tiff) + 8);
+  PROPVARIANT value;
   size_t i, n;
-  out[0] = 0;
-  if (!count || !capacity || offset > exif->length || count > exif->length - offset) return;
-  n = count < capacity - 1 ? count : capacity - 1;
-  for (i = 0; i < n && exif->tiff[offset + i]; i++) {
-    unsigned char c = exif->tiff[offset + i];
-    out[i] = (c >= 32 && c < 127) ? (char)c : ' ';
-  }
-  out[i] = 0;
-}
-
-static int parse_exif_ifd(ExifInfo *exif, unsigned ifdOffset, unsigned *exifIfdOffset)
-{
-  unsigned count, i;
-  if (ifdOffset > exif->length || exif->length - ifdOffset < 2) return 0;
-  count = exif_u16(exif, ifdOffset);
-  if (count > (exif->length - ifdOffset - 2) / 12) return 0;
-  for (i = 0; i < count; i++) {
-    size_t entryOffset = (size_t)ifdOffset + 2 + (size_t)i * 12;
-    const unsigned char *entry = exif->tiff + entryOffset;
-    unsigned tag = exif_u16(exif, entryOffset);
-    unsigned type = exif_u16(exif, entryOffset + 2);
-    unsigned n = exif_u32(exif, entryOffset + 4);
-    unsigned valueOffset = exif_u32(exif, entryOffset + 8);
-    if ((tag == 0x010F || tag == 0x0110 || tag == 0x0132 || tag == 0x9003 || tag == 0xA434) && type == 2) {
-      char *target = tag == 0x010F ? exif->make : tag == 0x0110 ? exif->model :
-                     (tag == 0x0132 || tag == 0x9003) ? exif->dateTime : exif->lens;
-      size_t targetSize = tag == 0x010F ? sizeof(exif->make) : tag == 0x0110 ? sizeof(exif->model) :
-                          (tag == 0x0132 || tag == 0x9003) ? sizeof(exif->dateTime) : sizeof(exif->lens);
-      unsigned valueStart = n <= 4 ? (unsigned)(entry + 8 - exif->tiff) : valueOffset;
-      if (n && valueStart <= exif->length && n <= exif->length - valueStart)
-        exif_ascii(exif, entry, target, targetSize);
-    } else if (tag == 0x8769 && type == 4 && n == 1 && exifIfdOffset) {
-      *exifIfdOffset = valueOffset;
-    } else if (tag == 0x8827 && (type == 3 || type == 4) && n == 1) {
-      exif->iso = type == 3 ? (n <= 2 ? exif_u16(exif, entryOffset + 8) : exif_u16(exif, valueOffset)) : valueOffset;
-      exif->haveIso = 1;
-    } else if ((tag == 0x829A || tag == 0x829D || tag == 0x920A) && type == 5 && n == 1 &&
-               valueOffset <= exif->length && exif->length - valueOffset >= 8) {
-      unsigned numerator = exif_u32(exif, valueOffset);
-      unsigned denominator = exif_u32(exif, valueOffset + 4);
-      if (denominator) {
-        double value = (double)numerator / denominator;
-        if (tag == 0x829A) { exif->exposure = value; exif->haveExposure = 1; }
-        else if (tag == 0x829D) { exif->fNumber = value; exif->haveFNumber = 1; }
-        else { exif->focalLength = value; exif->haveFocalLength = 1; }
+  output[0] = 0;
+  if (!capacity) return;
+  PropVariantInit(&value);
+  if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(reader, path, &value))) {
+    if (value.vt == VT_LPSTR && value.pszVal) {
+      n = strlen(value.pszVal);
+      if (n >= capacity) n = capacity - 1;
+      for (i = 0; i < n && value.pszVal[i]; i++) {
+        unsigned char c = (unsigned char)value.pszVal[i];
+        output[i] = c >= 32 && c < 127 ? (char)c : ' ';
       }
+      output[i] = 0;
+    } else if (value.vt == VT_LPWSTR && value.pwszVal) {
+      WideCharToMultiByte(CP_ACP, 0, value.pwszVal, -1, output, (int)capacity, NULL, NULL);
+      output[capacity - 1] = 0;
     }
+    viewer_prop_variant_clear(&value);
   }
-  return 1;
 }
 
-static void collect_exif(struct jpeg_decompress_struct *cinfo, ExifInfo *exif)
+static int metadata_number(IWICMetadataQueryReader *reader, const wchar_t *path,
+                           double *number)
 {
-  jpeg_saved_marker_ptr marker;
-  ZeroMemory(exif, sizeof(*exif));
-  for (marker = cinfo->marker_list; marker; marker = marker->next) {
-    unsigned offset, exifIfdOffset = 0;
-    const unsigned char *data = marker->data;
-    if (marker->marker != JPEG_APP0 + 1 || marker->data_length < 14 ||
-        memcmp(data, "Exif\0\0", 6)) continue;
-    exif->tiff = data + 6;
-    exif->length = marker->data_length - 6;
-    if (exif->tiff[0] == 'I' && exif->tiff[1] == 'I') exif->littleEndian = 1;
-    else if (exif->tiff[0] == 'M' && exif->tiff[1] == 'M') exif->littleEndian = 0;
-    else continue;
-    if (exif_u16(exif, 2) != 42) continue;
-    offset = exif_u32(exif, 4);
-    if (!parse_exif_ifd(exif, offset, &exifIfdOffset)) continue;
-    if (exifIfdOffset) parse_exif_ifd(exif, exifIfdOffset, NULL);
-    return;
+  PROPVARIANT value;
+  int result = 0;
+  PropVariantInit(&value);
+  if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(reader, path, &value))) {
+    switch (value.vt) {
+    case VT_UI1: *number = value.bVal; result = 1; break;
+    case VT_UI2: *number = value.uiVal; result = 1; break;
+    case VT_UI4: *number = value.ulVal; result = 1; break;
+    case VT_I2: *number = value.iVal; result = 1; break;
+    case VT_I4: *number = value.lVal; result = 1; break;
+    case VT_R4: *number = value.fltVal; result = 1; break;
+    case VT_R8: *number = value.dblVal; result = 1; break;
+    default: break;
+    }
+    viewer_prop_variant_clear(&value);
   }
+  return result;
+}
+
+static void collect_exif_wic(IWICBitmapFrameDecode *frame, ExifInfo *exif)
+{
+  IWICMetadataQueryReader *reader = NULL;
+  double number;
+  ZeroMemory(exif, sizeof(*exif));
+  if (FAILED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &reader))) return;
+  metadata_string(reader, L"/app1/ifd/{ushort=271}", exif->make, sizeof(exif->make));
+  metadata_string(reader, L"/app1/ifd/{ushort=272}", exif->model, sizeof(exif->model));
+  metadata_string(reader, L"/app1/ifd/exif/{ushort=36867}", exif->dateTime, sizeof(exif->dateTime));
+  if (!exif->dateTime[0])
+    metadata_string(reader, L"/app1/ifd/{ushort=306}", exif->dateTime, sizeof(exif->dateTime));
+  metadata_string(reader, L"/app1/ifd/exif/{ushort=42036}", exif->lens, sizeof(exif->lens));
+  if (metadata_number(reader, L"/app1/ifd/exif/{ushort=34855}", &number) &&
+      number >= 0 && number <= UINT_MAX) {
+    exif->iso = (unsigned)number;
+    exif->haveIso = 1;
+  }
+  if (metadata_number(reader, L"/app1/ifd/exif/{ushort=33434}", &exif->exposure)) exif->haveExposure = 1;
+  if (metadata_number(reader, L"/app1/ifd/exif/{ushort=33437}", &exif->fNumber)) exif->haveFNumber = 1;
+  if (metadata_number(reader, L"/app1/ifd/exif/{ushort=37386}", &exif->focalLength)) exif->haveFocalLength = 1;
+  IWICMetadataQueryReader_Release(reader);
+}
+
+static HRESULT create_wic_factory(IWICImagingFactory **factory)
+{
+#ifdef FASTJPEG_CRINKLER
+  typedef HRESULT (WINAPI *CoCreateInstanceProc)(REFCLSID, LPUNKNOWN, DWORD,
+    REFIID, LPVOID *);
+  HMODULE ole32 = ole32_module();
+  CoCreateInstanceProc createInstance;
+  if (!ole32) return HRESULT_FROM_WIN32(GetLastError());
+  createInstance = (CoCreateInstanceProc)GetProcAddress(ole32, "CoCreateInstance");
+  if (!createInstance) return HRESULT_FROM_WIN32(GetLastError());
+  return createInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+    &IID_IWICImagingFactory, (void **)factory);
+#else
+  return CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+    &IID_IWICImagingFactory, (void **)factory);
+#endif
 }
 
 static void append_metadata(wchar_t *text, size_t capacity, const wchar_t *format, ...)
@@ -339,13 +363,19 @@ static void format_metadata(ImageData *image, const ExifInfo *exif)
 static DWORD WINAPI decode_worker(void *parameter)
 {
   DecodeTask *task = (DecodeTask *)parameter;
+#ifdef FASTJPEG_HEADLESS_TEST
   LONG delay = InterlockedExchange(&headlessDecodeDelayMs, 0);
-  FILE *file;
-  struct jpeg_decompress_struct cinfo;
-  JpegError error;
+#endif
   ExifInfo exif;
   ImageData *image = NULL;
-  int created = 0;
+  IWICImagingFactory *factory = NULL;
+  IWICBitmapDecoder *decoder = NULL;
+  IWICBitmapFrameDecode *frame = NULL;
+  IWICFormatConverter *converter = NULL;
+  HRESULT hr;
+  HRESULT comHr;
+  UINT width = 0, height = 0;
+#ifdef FASTJPEG_HEADLESS_TEST
   while (delay > 0) {
     if (InterlockedCompareExchange(&task->worker->cancel, 0, 0) ||
         InterlockedCompareExchange(&appClosing, 0, 0)) {
@@ -355,56 +385,39 @@ static DWORD WINAPI decode_worker(void *parameter)
     Sleep(10);
     delay -= 10;
   }
-  file = _wfopen(task->path, L"rb");
-  if (!file) goto failed;
-  ZeroMemory(&cinfo, sizeof(cinfo));
-  cinfo.err = jpeg_std_error(&error.pub);
-  error.pub.error_exit = jpeg_error_exit;
-  if (setjmp(error.jump)) {
-    if (created) jpeg_destroy_decompress(&cinfo);
-    fclose(file);
-    free_image(image);
-    if (!InterlockedCompareExchange(&task->worker->cancel, 0, 0) &&
-        !InterlockedCompareExchange(&appClosing, 0, 0))
-      PostMessageW(task->hwnd, WM_DECODE_FAILED, task->generation, 0);
-    HeapFree(GetProcessHeap(), 0, task);
-    return 1;
-  }
-
-  jpeg_create_decompress(&cinfo); created = 1;
-  jpeg_stdio_src(&cinfo, file);
-  jpeg_save_markers(&cinfo, JPEG_APP0 + 1, 0xFFFF);
-  jpeg_read_header(&cinfo, TRUE);
-  collect_exif(&cinfo, &exif);
-  cinfo.out_color_space = JCS_EXT_BGRA;
-  cinfo.dct_method = JDCT_ISLOW;
-  jpeg_start_decompress(&cinfo);
-  if (!cinfo.output_width || !cinfo.output_height ||
-      cinfo.output_width > SIZE_MAX / 4 / cinfo.output_height) {
-    jpeg_destroy_decompress(&cinfo); fclose(file); file = NULL; goto failed;
-  }
+#endif
+  comHr = viewer_co_initialize_ex(NULL, COINIT_MULTITHREADED);
+  if (FAILED(comHr)) goto failed;
+  hr = create_wic_factory(&factory);
+  if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateDecoderFromFilename(factory,
+    task->path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+  if (SUCCEEDED(hr)) hr = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
+  if (SUCCEEDED(hr)) collect_exif_wic(frame, &exif);
+  if (SUCCEEDED(hr)) hr = IWICBitmapFrameDecode_GetSize(frame, &width, &height);
+  if (FAILED(hr) || !width || !height || width > INT_MAX || height > INT_MAX ||
+      (SIZE_T)width > SIZE_MAX / 4 / height || (SIZE_T)width * height * 4 > UINT_MAX)
+    goto failed;
+  hr = IWICImagingFactory_CreateFormatConverter(factory, &converter);
+  if (SUCCEEDED(hr)) hr = IWICFormatConverter_Initialize(converter,
+    (IWICBitmapSource *)frame, &GUID_WICPixelFormat32bppBGRA,
+    WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
+  if (FAILED(hr)) goto failed;
   image = (ImageData *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*image));
-  if (!image) { jpeg_destroy_decompress(&cinfo); fclose(file); file = NULL; goto failed; }
-  image->width = (int)cinfo.output_width;
-  image->height = (int)cinfo.output_height;
+  if (!image) goto failed;
+  image->width = (int)width;
+  image->height = (int)height;
   format_metadata(image, &exif);
   image->pixels = (unsigned char *)HeapAlloc(GetProcessHeap(), 0,
     (SIZE_T)image->width * image->height * 4);
-  if (!image->pixels) { jpeg_destroy_decompress(&cinfo); fclose(file); file = NULL; goto failed; }
-
-  while (cinfo.output_scanline < cinfo.output_height) {
-    if (InterlockedCompareExchange(&task->worker->cancel, 0, 0)) {
-      jpeg_abort_decompress(&cinfo);
-      jpeg_destroy_decompress(&cinfo); fclose(file); free_image(image);
-      HeapFree(GetProcessHeap(), 0, task);
-      return 0;
-    }
-    JSAMPROW row = image->pixels + (SIZE_T)cinfo.output_scanline * image->width * 4;
-    jpeg_read_scanlines(&cinfo, &row, 1);
-  }
-  jpeg_finish_decompress(&cinfo);
-  jpeg_destroy_decompress(&cinfo);
-  fclose(file); file = NULL;
+  if (!image->pixels) goto failed;
+  hr = IWICBitmapSource_CopyPixels((IWICBitmapSource *)converter, NULL,
+    width * 4, (UINT)((SIZE_T)width * height * 4), image->pixels);
+  if (FAILED(hr)) goto failed;
+  IWICFormatConverter_Release(converter);
+  IWICBitmapFrameDecode_Release(frame);
+  IWICBitmapDecoder_Release(decoder);
+  IWICImagingFactory_Release(factory);
+  viewer_co_uninitialize();
   if (InterlockedCompareExchange(&task->worker->cancel, 0, 0) ||
       InterlockedCompareExchange(&appClosing, 0, 0)) {
     free_image(image); HeapFree(GetProcessHeap(), 0, task); return 0;
@@ -423,7 +436,11 @@ static DWORD WINAPI decode_worker(void *parameter)
   return 0;
 
 failed:
-  if (file) fclose(file);
+  if (converter) IWICFormatConverter_Release(converter);
+  if (frame) IWICBitmapFrameDecode_Release(frame);
+  if (decoder) IWICBitmapDecoder_Release(decoder);
+  if (factory) IWICImagingFactory_Release(factory);
+  if (SUCCEEDED(comHr)) viewer_co_uninitialize();
   free_image(image);
   if (!InterlockedCompareExchange(&task->worker->cancel, 0, 0) &&
       !InterlockedCompareExchange(&appClosing, 0, 0))
@@ -478,7 +495,11 @@ static int next_command_line_argument(const wchar_t **cursor, wchar_t *argument,
   return 1;
 }
 
-static int set_startup_image(const wchar_t *commandLine, int headlessSmoke)
+static int set_startup_image(const wchar_t *commandLine
+#ifdef FASTJPEG_HEADLESS_TEST
+  , int headlessSmoke
+#endif
+)
 {
   wchar_t argument[32768];
   wchar_t *filePart = NULL, *separator;
@@ -491,10 +512,12 @@ static int set_startup_image(const wchar_t *commandLine, int headlessSmoke)
   if (!cursor) return 0;
   result = next_command_line_argument(&cursor, argument, sizeof(argument) / sizeof(argument[0]));
   if (result <= 0) return 0;
+#ifdef FASTJPEG_HEADLESS_TEST
   if (headlessSmoke && !_wcsicmp(argument, L"--headless-smoke")) {
     result = next_command_line_argument(&cursor, argument, sizeof(argument) / sizeof(argument[0]));
     if (result <= 0) return 0;
   }
+#endif
   startupImagePath = (wchar_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 32768 * sizeof(wchar_t));
   if (!startupImagePath) return 0;
   length = GetFullPathNameW(argument, 32768, startupImagePath, &filePart);
@@ -1081,9 +1104,10 @@ static void draw_filename_overlay(HDC dc, const RECT *clientRect)
   DeleteObject(font);
 }
 
-static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
   switch (msg) {
+#ifdef FASTJPEG_HEADLESS_TEST
   case WM_DRAW_COUNT:
     return (LRESULT)app.successfulDraws;
   case WM_FULLSCREEN_STATE: {
@@ -1166,15 +1190,19 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     return result;
     }
   }
+#endif
   case WM_CREATE: {
     wchar_t pattern[32768];
     WIN32_FIND_DATAW fd;
     HANDLE find;
     size_t initialIndex = 0;
     size_t directoryLen;
-    const wchar_t *startupName = startupImagePath && startupImagePath[0] &&
-      !(headlessSmokeMode && headlessImageDirectory && headlessImageDirectory[0])
-        ? startupImagePath + startupImageDirectoryLength : NULL;
+    const wchar_t *startupName = startupImagePath && startupImagePath[0]
+      ? startupImagePath + startupImageDirectoryLength : NULL;
+#ifdef FASTJPEG_HEADLESS_TEST
+    if (headlessSmokeMode && headlessImageDirectory && headlessImageDirectory[0])
+      startupName = NULL;
+#endif
     if (!get_image_directory(pattern, 32768)) {
       update_title(hwnd, L"image path too long");
       return 0;
@@ -1445,7 +1473,9 @@ static LRESULT CALLBACK __attribute__((optimize("O0"))) window_proc(HWND hwnd, U
     free_image(app.image);
     free_image(app.candidateImage);
     if (app.displayedName) HeapFree(GetProcessHeap(), 0, app.displayedName);
+#ifdef FASTJPEG_HEADLESS_TEST
     if (headlessImageDirectory) HeapFree(GetProcessHeap(), 0, headlessImageDirectory);
+#endif
     if (startupImagePath) HeapFree(GetProcessHeap(), 0, startupImagePath);
     PostQuitMessage(0); return 0;
   }
@@ -1458,12 +1488,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   WNDCLASSW wc;
   HWND hwnd;
   MSG msg;
+#ifdef FASTJPEG_HEADLESS_TEST
   int headlessSmoke = commandLine && wcsstr(commandLine, L"--headless-smoke") != NULL;
   DWORD headlessDirectoryLength;
+#endif
   (void)previous; (void)show;
   app.slideshowDelayCode = 3;
   app.randomState = GetTickCount() ^ 0xA341316Cu;
   if (!app.randomState) app.randomState = 0x9E3779B9u;
+#ifdef FASTJPEG_HEADLESS_TEST
   InterlockedExchange(&headlessSmokeMode, headlessSmoke);
   set_startup_image(commandLine, headlessSmoke);
   if (headlessSmoke) {
@@ -1480,6 +1513,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
       }
     }
   }
+#else
+  set_startup_image(commandLine);
+#endif
   ZeroMemory(&wc, sizeof(wc));
   wc.lpfnWndProc = window_proc;
   wc.hInstance = instance;
@@ -1487,12 +1523,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   wc.lpszClassName = L"FastJpegViewerWindow";
   if (!RegisterClassW(&wc)) return 1;
   hwnd = CreateWindowExW(0, wc.lpszClassName, L"JPEG Viewer",
+#ifdef FASTJPEG_HEADLESS_TEST
     headlessSmoke ? WS_POPUP : WS_OVERLAPPEDWINDOW,
+#else
+    WS_OVERLAPPEDWINDOW,
+#endif
     CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, NULL, NULL, instance, NULL);
   if (!hwnd) return 1;
   GetWindowRect(hwnd, &app.windowedRect);
+#ifdef FASTJPEG_HEADLESS_TEST
   if (headlessSmoke) app.fullscreen = 1;
   else toggle_fullscreen(hwnd);
+#else
+  toggle_fullscreen(hwnd);
+#endif
   UpdateWindow(hwnd);
   while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
   return (int)msg.wParam;
