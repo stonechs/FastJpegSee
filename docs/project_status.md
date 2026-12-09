@@ -14,6 +14,7 @@
 - x86、x64 无头冒烟通过：绘制、Tab 信息叠层、幻灯片、导航、删除及 311 字符以上路径枚举/解码/删除。
 - x86 正式 EXE：`dist/V2.0.10/FastJpegSee-V2.0.10-x86.exe`，35,328 B；map 为 1,183,625 B。
 - x64 正式 EXE：`dist/V2.0.10/FastJpegSee-V2.0.10-x64.exe`，37,376 B；map 为 1,755,085 B。
+- 2026-12-09 已推送源码并发布 [GitHub V2.0.10 Release](https://github.com/stonechs/FastJpegSee/releases/tag/V2.0.10)，包含 x86、x64、x86 Crinkler 三个 EXE；下载后 SHA-256 与本地文件核对一致，map 文件未上传。
 
 ## 遗留事项
 
