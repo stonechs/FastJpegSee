@@ -311,13 +311,37 @@ static HRESULT create_wic_factory(IWICImagingFactory **factory)
 #endif
 }
 
+static int format_vsnwprintf(wchar_t *text, size_t capacity, const wchar_t *format, va_list args)
+{
+#ifdef FASTJPEG_CRINKLER
+  typedef int (__cdecl *MsvcrtVsnwprintf)(wchar_t *, size_t, const wchar_t *, va_list);
+  HMODULE msvcrt = GetModuleHandleW(L"msvcrt.dll");
+  MsvcrtVsnwprintf msvcrtVsnwprintf = msvcrt ?
+    (MsvcrtVsnwprintf)GetProcAddress(msvcrt, "_vsnwprintf") : NULL;
+  if (!msvcrtVsnwprintf) { if (capacity) text[0] = 0; return -1; }
+  return msvcrtVsnwprintf(text, capacity, format, args);
+#else
+  return _vsnwprintf(text, capacity, format, args);
+#endif
+}
+
+static int format_snwprintf(wchar_t *text, size_t capacity, const wchar_t *format, ...)
+{
+  int result;
+  va_list args;
+  va_start(args, format);
+  result = format_vsnwprintf(text, capacity, format, args);
+  va_end(args);
+  return result;
+}
+
 static void append_metadata(wchar_t *text, size_t capacity, const wchar_t *format, ...)
 {
   size_t used = wcslen(text);
   va_list args;
   if (used >= capacity - 1) return;
   va_start(args, format);
-  _vsnwprintf(text + used, capacity - used, format, args);
+  format_vsnwprintf(text + used, capacity - used, format, args);
   va_end(args);
   text[capacity - 1] = 0;
 }
@@ -602,11 +626,11 @@ static void update_title(HWND hwnd, const wchar_t *status)
 {
   wchar_t title[1024];
   if (app.fileCount)
-    _snwprintf(title, 1023, L"JPEG Viewer — %u/%u — %ls%ls%ls",
+    format_snwprintf(title, 1023, L"JPEG Viewer — %u/%u — %ls%ls%ls",
       (unsigned)(app.currentIndex + 1), (unsigned)app.fileCount,
       app.files[app.currentIndex].name, status ? L" — " : L"", status ? status : L"");
   else
-    _snwprintf(title, 1023, L"JPEG Viewer — %ls", status ? status : L"No JPG/JPEG files in working directory");
+    format_snwprintf(title, 1023, L"JPEG Viewer — %ls", status ? status : L"No JPG/JPEG files in working directory");
   title[1023] = 0;
   SetWindowTextW(hwnd, title);
 }
@@ -1073,8 +1097,8 @@ static void draw_filename_overlay(HDC dc, const RECT *clientRect)
   if (clientWidth <= 0 || clientHeight <= 0) return;
   name = app.displayedName ? app.displayedName : app.files[app.currentIndex].name;
   metadata = app.image ? app.image->metadata : NULL;
-  if (metadata && metadata[0]) _snwprintf(overlayText, 1023, L"%ls\n%ls", name, metadata);
-  else _snwprintf(overlayText, 1023, L"%ls", name);
+  if (metadata && metadata[0]) format_snwprintf(overlayText, 1023, L"%ls\n%ls", name, metadata);
+  else format_snwprintf(overlayText, 1023, L"%ls", name);
   overlayText[1023] = 0;
   margin = clientWidth > 100 ? 24 : 8;
   maxWidth = clientWidth / 3;

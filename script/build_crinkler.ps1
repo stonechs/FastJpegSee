@@ -74,9 +74,10 @@ $crinklerArgs = @(
   "/OUT:$outputExe", "/REPORT:$report"
 )
 if ($reusePath) { $crinklerArgs += @('/REUSEMODE:ALL', "/REUSE:$reusePath") }
-foreach ($dll in @('runtime', 'heap', 'math', 'stdio', 'string', 'convert', 'time', 'environment', 'filesystem', 'locale', 'process', 'utility', 'private', 'lowio', 'core')) {
-  $crinklerArgs += "/REPLACEDLL:api-ms-win-crt-$dll-l1-1-0=ucrtbase"
+foreach ($dll in @('string', 'utility')) {
+  $crinklerArgs += "/REPLACEDLL:api-ms-win-crt-$dll-l1-1-0=msvcrt"
 }
+$crinklerArgs += '/REPLACEDLL:VCRUNTIME140=msvcrt'
 $crinklerArgs += @($objEntry, $objViewer) + $libraries
 $log = Join-Path $buildDirectory 'crinkler-fast.log'
 & $crinkler @crinklerArgs *> $log
