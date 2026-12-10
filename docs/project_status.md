@@ -6,13 +6,13 @@
 
 源码版本为 `V2.0.12`。JPEG 查看器的图像解码和 EXIF 读取使用 Windows Imaging Component（WIC），窗口、目录枚举、播放控制和 Direct2D 绘制仍由 C 实现。
 
-## V2.0.12：精简 MinGW 启动支持
+## V2.0.12：正式 x86/x64 构建改用 Clang + LLVM LLD
 
-- x86/x64 GCC 构建改用自定义 `FastJpegEntry`，通过 `-nostartfiles -nostdlib` 排除 MinGW 启动、TLS、CRT 异常处理和伪重定位支持对象，只显式链接所需 Windows 库、`msvcrt.dll` 和 GCC 必要辅助函数。
-- 全屏/窗口尺寸比例计算改用 Windows `MulDiv`，移除 x86 `__divdi3` 与 Crinkler `__aulldiv`。
-- map 中已确认不含 `crt2u`、`gccmain`、`ucrtexewin`、MinGW TLS、CRT 异常处理、伪重定位对象和上述 64 位除法 helper；x86/x64 直接导入 `msvcrt.dll`。
-- x86 为 20,480 B，x64 为 20,992 B，较 V2.0.11 分别减少 13,824 B（40.3%）和 14,848 B（41.4%）；x86 Crinkler 为 9,285 B，Code 分区 11,979 B。
-- 无头冒烟覆盖叠层、幻灯片、导航、删除和 344 字符以上路径枚举/解码/删除。详细交付件、map 和 SHA-256 见 [`release_v2.0.12.md`](release_v2.0.12.md)。
+- 常规 x86/x64 构建使用 Clang 23.1.5、`lld-link` 23.1.5、`-Oz` 和 LTO；自定义 `FastJpegEntry` 与 `/nodefaultlib` 排除 CRT 启动代码。`script/build_crinkler.ps1` 仍单独使用 Crinkler 链接。
+- 通过现有 `FASTJPEG_CRINKLER` 兼容路径将宽字符格式化函数从 UCRT 实现改为运行时解析 `msvcrt.dll`；PE 直接导入 `msvcrt.dll`，未发现 UCRT/API-set CRT 导入。
+- x86 为 18,432 B，map 为 34,658 B；x64 为 21,504 B，map 为 36,390 B。对比此前 GCC 正式件，x86 缩小 2,048 B，x64 增大 512 B。x64 PE 保留 36 B `.pdata` 展开目录；两种架构均无 `.reloc` 节。
+- x86 Crinkler 正式件沿用原构建，大小 9,285 B，Code 分区 11,979 B。
+- x86/x64 无头冒烟通过，覆盖叠层、幻灯片、导航、删除和 319 字符以上路径枚举/解码/删除。替换前交付件备份在 `work/backup-v2.0.12-pre-clang-lld-20261210/`。详细交付件和 SHA-256 见 [`release_v2.0.12.md`](release_v2.0.12.md)。
 
 ## V2.0.11：C 运行库依赖
 
