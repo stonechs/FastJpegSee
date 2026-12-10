@@ -139,6 +139,11 @@ try {
     if (($slideshowState -band 0xFF) -ne 3 -or ($slideshowState -band 0x100) -eq 0) {
         throw "Default slideshow is not set to 3 seconds (state=$slideshowState)."
     }
+    # Mouse wheel down advances; wheel up returns to the previous photo.
+    [void][Win32Smoke]::SendMessage($window, 0x020A, [IntPtr](-7864320), [IntPtr]0)
+    [void](Wait-FrameReady $window '2/3')
+    [void][Win32Smoke]::SendMessage($window, 0x020A, [IntPtr]7864320, [IntPtr]0)
+    [void](Wait-FrameReady $window '1/3')
     $renderedRgb = $initialFrame.RGB
     $drawCount = [Win32Smoke]::SendMessage($window, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if ($drawCount -lt 1) { throw 'Direct2D did not draw the first frame.' }
@@ -163,14 +168,9 @@ try {
     $title = Get-AppTitle $window
     if ($title -notmatch '2/3' -or $title -match 'decoding|failed') { throw "Short Space press incorrectly started playback; title='$title'" }
 
-    # Hold Space across the 500 ms threshold while a delayed decode proves the old frame stays available.
-    [void][Win32Smoke]::SendMessage($window, 0x8007, [IntPtr]::Zero, [IntPtr]::Zero)
+    # Hold Space across the 500 ms threshold; synchronous decode resumes playback when it returns.
     $holdStart = Get-Date
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]32, [IntPtr]0)
-    $duringDecode = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-    if (($duringDecode -band 2) -eq 0 -or ($duringDecode -band 8) -eq 0) {
-        throw "Old displayed frame was not retained during decode (state=$duringDecode)."
-    }
     $elapsed = [int]((Get-Date) - $holdStart).TotalMilliseconds
     if ($elapsed -lt 550) { Start-Sleep -Milliseconds (550 - $elapsed) }
     $playbackState = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
@@ -203,14 +203,7 @@ try {
     if (($slideshowState -band 0xFF) -ne 1 -or ($slideshowState -band 0x100) -eq 0) {
         throw 'Pressing 1 did not start a one-second slideshow timer.'
     }
-    $timerStarted = $false
-    for ($i = 0; $i -lt 100; $i++) {
-        Start-Sleep -Milliseconds 20
-        $state = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-        if (($state -band 2) -ne 0) { $timerStarted = $true; break }
-    }
-    if (-not $timerStarted) { throw 'One-second slideshow timer did not request the next photo.' }
-    [void](Wait-FrameReady $window '2/2')
+    [void](Wait-FrameReady $window '2/2' 5000)
 
     # Left returns to the previous photo and restarts the one-second interval.
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]37, [IntPtr]0)

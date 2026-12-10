@@ -54,6 +54,7 @@ $libraries = @(
   (Join-Path $sdkLib 'um\x86\gdi32.lib'),
   (Join-Path $sdkLib 'um\x86\user32.lib'),
   (Join-Path $sdkLib 'um\x86\kernel32.lib'),
+  (Join-Path $sdkLib 'um\x86\comdlg32.lib'),
   (Join-Path $sdkLib 'um\x86\uuid.lib'),
   (Join-Path $sdkLib 'um\x86\ole32.lib'),
   (Join-Path $sdkLib 'um\x86\windowscodecs.lib'),

@@ -3,6 +3,7 @@
 #define CINTERFACE
 #define COBJMACROS
 #include <windows.h>
+#include <commdlg.h>
 #include <d2d1.h>
 #include <dxgiformat.h>
 #include <wincodec.h>
@@ -15,14 +16,11 @@
 #include <string.h>
 #include <wchar.h>
 
-#define WM_IMAGE_READY (WM_APP + 1)
-#define WM_DECODE_FAILED (WM_APP + 2)
 #ifdef FASTJPEG_HEADLESS_TEST
 #define WM_DRAW_COUNT (WM_APP + 3)
 #define WM_HEADLESS_DRAW_TEST (WM_APP + 4)
 #define WM_FULLSCREEN_STATE (WM_APP + 5)
 #define WM_PLAYBACK_STATE (WM_APP + 6)
-#define WM_HEADLESS_DELAY_NEXT (WM_APP + 7)
 #define WM_OVERLAY_STATE (WM_APP + 8)
 #define WM_SLIDESHOW_STATE (WM_APP + 9)
 #define WM_METADATA_STATE (WM_APP + 10)
@@ -57,21 +55,10 @@ typedef struct {
   int haveExposure, haveFNumber, haveFocalLength;
 } ExifInfo;
 
-typedef struct ImageMessage {
-  unsigned generation;
-  ImageData *image;
-} ImageMessage;
-
 typedef struct {
   wchar_t *name;
   FILETIME modified;
 } ImageFile;
-
-typedef struct Worker {
-  HANDLE thread;
-  volatile LONG cancel;
-  struct Worker *next;
-} Worker;
 
 typedef struct {
   ImageFile *files;
@@ -84,9 +71,6 @@ typedef struct {
   size_t historyCapacity;
   size_t historyPosition;
   wchar_t *displayedName;
-  unsigned generation;
-  Worker *workers;
-  Worker *active;
   ID2D1Factory *factory;
   ID2D1DCRenderTarget *target;
   ID2D1Bitmap *bitmap;
@@ -103,6 +87,7 @@ typedef struct {
   int slideshowTimerActive;
   int fullscreen;
   int randomPlayback;
+  DWORD spaceHoldStart;
   unsigned randomState;
   RECT windowedRect;
 #ifdef FASTJPEG_HEADLESS_TEST
@@ -110,18 +95,9 @@ typedef struct {
 #endif
 } Viewer;
 
-typedef struct {
-  HWND hwnd;
-  unsigned generation;
-  wchar_t path[32768];
-  Worker *worker;
-} DecodeTask;
-
 static Viewer app;
-static volatile LONG appClosing = 0;
 #ifdef FASTJPEG_HEADLESS_TEST
 static volatile LONG headlessSmokeMode = 0;
-static volatile LONG headlessDecodeDelayMs = 0;
 static wchar_t *headlessImageDirectory;
 #endif
 static wchar_t *startupImagePath;
@@ -384,12 +360,8 @@ static void format_metadata(ImageData *image, const ExifInfo *exif)
   }
 }
 
-static DWORD WINAPI decode_worker(void *parameter)
+static ImageData *decode_image(const wchar_t *path)
 {
-  DecodeTask *task = (DecodeTask *)parameter;
-#ifdef FASTJPEG_HEADLESS_TEST
-  LONG delay = InterlockedExchange(&headlessDecodeDelayMs, 0);
-#endif
   ExifInfo exif;
   ImageData *image = NULL;
   IWICImagingFactory *factory = NULL;
@@ -399,22 +371,11 @@ static DWORD WINAPI decode_worker(void *parameter)
   HRESULT hr;
   HRESULT comHr;
   UINT width = 0, height = 0;
-#ifdef FASTJPEG_HEADLESS_TEST
-  while (delay > 0) {
-    if (InterlockedCompareExchange(&task->worker->cancel, 0, 0) ||
-        InterlockedCompareExchange(&appClosing, 0, 0)) {
-      HeapFree(GetProcessHeap(), 0, task);
-      return 0;
-    }
-    Sleep(10);
-    delay -= 10;
-  }
-#endif
   comHr = viewer_co_initialize_ex(NULL, COINIT_MULTITHREADED);
-  if (FAILED(comHr)) goto failed;
+  if (FAILED(comHr)) return NULL;
   hr = create_wic_factory(&factory);
   if (SUCCEEDED(hr)) hr = IWICImagingFactory_CreateDecoderFromFilename(factory,
-    task->path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+    path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
   if (SUCCEEDED(hr)) hr = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
   if (SUCCEEDED(hr)) collect_exif_wic(frame, &exif);
   if (SUCCEEDED(hr)) hr = IWICBitmapFrameDecode_GetSize(frame, &width, &height);
@@ -442,22 +403,7 @@ static DWORD WINAPI decode_worker(void *parameter)
   IWICBitmapDecoder_Release(decoder);
   IWICImagingFactory_Release(factory);
   viewer_co_uninitialize();
-  if (InterlockedCompareExchange(&task->worker->cancel, 0, 0) ||
-      InterlockedCompareExchange(&appClosing, 0, 0)) {
-    free_image(image); HeapFree(GetProcessHeap(), 0, task); return 0;
-  }
-  {
-    ImageMessage *message = (ImageMessage *)HeapAlloc(GetProcessHeap(), 0, sizeof(*message));
-    if (message) {
-      message->generation = task->generation;
-      message->image = image;
-      if (!PostMessageW(task->hwnd, WM_IMAGE_READY, 0, (LPARAM)message)) {
-        free_image(image); HeapFree(GetProcessHeap(), 0, message);
-      }
-    } else free_image(image);
-  }
-  HeapFree(GetProcessHeap(), 0, task);
-  return 0;
+  return image;
 
 failed:
   if (converter) IWICFormatConverter_Release(converter);
@@ -466,11 +412,7 @@ failed:
   if (factory) IWICImagingFactory_Release(factory);
   if (SUCCEEDED(comHr)) viewer_co_uninitialize();
   free_image(image);
-  if (!InterlockedCompareExchange(&task->worker->cancel, 0, 0) &&
-      !InterlockedCompareExchange(&appClosing, 0, 0))
-    PostMessageW(task->hwnd, WM_DECODE_FAILED, task->generation, 0);
-  HeapFree(GetProcessHeap(), 0, task);
-  return 1;
+  return NULL;
 }
 
 static int is_jpeg_name(const wchar_t *name)
@@ -519,6 +461,28 @@ static int next_command_line_argument(const wchar_t **cursor, wchar_t *argument,
   return 1;
 }
 
+static int set_startup_image_path(const wchar_t *path)
+{
+  wchar_t fullPath[32768];
+  wchar_t *filePart = NULL, *separator, *copy;
+  DWORD length, attributes;
+  if (!path || !path[0]) return 0;
+  length = GetFullPathNameW(path, 32768, fullPath, &filePart);
+  if (!length || length >= 32768 || !filePart || !is_jpeg_name(filePart)) return 0;
+  if (!add_extended_path_prefix(fullPath, 32768)) return 0;
+  attributes = GetFileAttributesW(fullPath);
+  if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+  separator = wcsrchr(fullPath, L'\\');
+  if (!separator || separator == fullPath) return 0;
+  copy = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, (wcslen(fullPath) + 1) * sizeof(wchar_t));
+  if (!copy) return 0;
+  wcscpy(copy, fullPath);
+  if (startupImagePath) HeapFree(GetProcessHeap(), 0, startupImagePath);
+  startupImagePath = copy;
+  startupImageDirectoryLength = (size_t)(separator - fullPath + 1);
+  return 1;
+}
+
 static int set_startup_image(const wchar_t *commandLine
 #ifdef FASTJPEG_HEADLESS_TEST
   , int headlessSmoke
@@ -526,13 +490,8 @@ static int set_startup_image(const wchar_t *commandLine
 )
 {
   wchar_t argument[32768];
-  wchar_t *filePart = NULL, *separator;
   const wchar_t *cursor = commandLine;
-  DWORD length, attributes;
   int result;
-  if (startupImagePath) HeapFree(GetProcessHeap(), 0, startupImagePath);
-  startupImagePath = NULL;
-  startupImageDirectoryLength = 0;
   if (!cursor) return 0;
   result = next_command_line_argument(&cursor, argument, sizeof(argument) / sizeof(argument[0]));
   if (result <= 0) return 0;
@@ -542,25 +501,7 @@ static int set_startup_image(const wchar_t *commandLine
     if (result <= 0) return 0;
   }
 #endif
-  startupImagePath = (wchar_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 32768 * sizeof(wchar_t));
-  if (!startupImagePath) return 0;
-  length = GetFullPathNameW(argument, 32768, startupImagePath, &filePart);
-  if (!length || length >= 32768 || !filePart || !is_jpeg_name(filePart)) {
-    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
-  }
-  if (!add_extended_path_prefix(startupImagePath, 32768)) {
-    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
-  }
-  attributes = GetFileAttributesW(startupImagePath);
-  if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
-  }
-  separator = wcsrchr(startupImagePath, L'\\');
-  if (!separator || separator == startupImagePath) {
-    HeapFree(GetProcessHeap(), 0, startupImagePath); startupImagePath = NULL; return 0;
-  }
-  startupImageDirectoryLength = (size_t)(separator - startupImagePath + 1);
-  return 1;
+  return set_startup_image_path(argument);
 }
 
 static void add_file(const wchar_t *name, const FILETIME *modified)
@@ -622,6 +563,102 @@ static size_t find_file_index(const wchar_t *name)
   return app.fileCount;
 }
 
+static void update_title(HWND hwnd, const wchar_t *status);
+static void show_index(HWND hwnd, size_t index);
+static void show_next_photo(HWND hwnd);
+static void reset_slideshow_timer(HWND hwnd);
+static HRESULT create_render_target(void);
+static HRESULT create_bitmap(ImageData *image, ID2D1Bitmap **bitmap);
+
+static void clear_file_list(void)
+{
+  size_t i;
+  for (i = 0; i < app.fileCount; i++)
+    if (app.files[i].name) HeapFree(GetProcessHeap(), 0, app.files[i].name);
+  if (app.files) HeapFree(GetProcessHeap(), 0, app.files);
+  app.files = NULL;
+  app.fileCount = app.fileCapacity = 0;
+}
+
+static size_t enumerate_image_directory(void)
+{
+  wchar_t pattern[32768];
+  WIN32_FIND_DATAW fd;
+  HANDLE find;
+  size_t initialIndex = 0, directoryLen;
+  const wchar_t *startupName = startupImagePath && startupImagePath[0]
+    ? startupImagePath + startupImageDirectoryLength : NULL;
+#ifdef FASTJPEG_HEADLESS_TEST
+  if (headlessSmokeMode && headlessImageDirectory && headlessImageDirectory[0])
+    startupName = NULL;
+#endif
+  clear_file_list();
+  if (!get_image_directory(pattern, 32768)) return 0;
+  directoryLen = wcslen(pattern);
+  if (directoryLen + 1 >= sizeof(pattern) / sizeof(pattern[0])) return 0;
+  pattern[directoryLen] = L'*';
+  pattern[directoryLen + 1] = 0;
+  find = FindFirstFileW(pattern, &fd);
+  if (find != INVALID_HANDLE_VALUE) {
+    do {
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && is_jpeg_name(fd.cFileName))
+        add_file(fd.cFileName, &fd.ftLastWriteTime);
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+  }
+  if (startupName && find_file_index(startupName) == app.fileCount)
+    add_file(startupName, NULL);
+  sort_files();
+  if (startupName) {
+    size_t selectedIndex = find_file_index(startupName);
+    if (selectedIndex < app.fileCount) initialIndex = selectedIndex;
+  }
+  return initialIndex;
+}
+
+static void open_image_dialog(HWND hwnd)
+{
+  OPENFILENAMEW ofn;
+  wchar_t filename[32768] = L"";
+  wchar_t directory[32768];
+  size_t selectedIndex;
+  if (get_image_directory(directory, 32768)) {
+    size_t n = wcslen(directory);
+    if (n >= 8 && !wcsncmp(directory, L"\\\\?\\UNC\\", 8)) {
+      memmove(directory + 2, directory + 8, (n - 7) * sizeof(wchar_t));
+      directory[0] = directory[1] = L'\\';
+    } else if (n >= 4 && !wcsncmp(directory, L"\\\\?\\", 4)) {
+      memmove(directory, directory + 4, (n - 3) * sizeof(wchar_t));
+    }
+  } else directory[0] = 0;
+  ZeroMemory(&ofn, sizeof(ofn));
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = hwnd;
+  ofn.lpstrFilter = L"JPEG images (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0All files (*.*)\0*.*\0\0";
+  ofn.lpstrFile = filename;
+  ofn.nMaxFile = (DWORD)(sizeof(filename) / sizeof(filename[0]));
+  ofn.lpstrInitialDir = directory[0] ? directory : NULL;
+  ofn.lpstrTitle = L"Open JPEG image";
+  ofn.lpstrDefExt = L"jpg";
+  ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+              OFN_NOCHANGEDIR | OFN_LONGNAMES;
+  if (!GetOpenFileNameW(&ofn)) return;
+  if (!set_startup_image_path(filename)) {
+    update_title(hwnd, L"select a valid JPEG file");
+    return;
+  }
+  KillTimer(hwnd, TIMER_SPACE_HOLD);
+  app.spaceHeld = app.repeatPlayback = app.advanceAfterPaint = 0;
+  app.historyCount = app.historyPosition = 0;
+  selectedIndex = enumerate_image_directory();
+  if (!app.fileCount) {
+    update_title(hwnd, L"no JPEG files in selected directory");
+    return;
+  }
+  app.displayedIndex = selectedIndex;
+  show_index(hwnd, selectedIndex);
+}
+
 static void update_title(HWND hwnd, const wchar_t *status)
 {
   wchar_t title[1024];
@@ -668,54 +705,55 @@ static void remember_index(size_t index)
 
 static void start_index(HWND hwnd, size_t index)
 {
-  DecodeTask *task;
-  Worker *worker;
   wchar_t imageDirectory[32768];
+  wchar_t imagePath[32768];
+  ImageData *image;
+  ID2D1Bitmap *bitmap = NULL;
   size_t directoryLen, nameLen;
   if (!app.fileCount) return;
   KillTimer(hwnd, TIMER_SLIDESHOW);
   app.slideshowTimerActive = 0;
-  if (app.active) InterlockedExchange(&app.active->cancel, 1);
   if (app.candidateBitmap) { ID2D1Bitmap_Release(app.candidateBitmap); app.candidateBitmap = NULL; }
   free_image(app.candidateImage); app.candidateImage = NULL;
   app.currentIndex = index % app.fileCount;
-  app.generation++;
   app.decodePending = 1;
   app.framePending = 0;
   update_title(hwnd, L"decoding");
 
-  worker = (Worker *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*worker));
-  task = (DecodeTask *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*task));
-  if (!worker || !task) {
-    if (worker) HeapFree(GetProcessHeap(), 0, worker);
-    if (task) HeapFree(GetProcessHeap(), 0, task);
-    app.decodePending = 0;
-    update_title(hwnd, L"out of memory"); return;
-  }
   if (!get_image_directory(imageDirectory, 32768)) {
-    HeapFree(GetProcessHeap(), 0, worker); HeapFree(GetProcessHeap(), 0, task);
     app.decodePending = 0; update_title(hwnd, L"image path too long"); return;
   }
   directoryLen = wcslen(imageDirectory);
   nameLen = wcslen(app.files[app.currentIndex].name);
-  if (directoryLen + nameLen >= sizeof(task->path) / sizeof(task->path[0])) {
-    HeapFree(GetProcessHeap(), 0, worker); HeapFree(GetProcessHeap(), 0, task);
+  if (directoryLen + nameLen >= sizeof(imagePath) / sizeof(imagePath[0])) {
     app.decodePending = 0; update_title(hwnd, L"image path too long"); return;
   }
-  task->hwnd = hwnd;
-  task->generation = app.generation;
-  task->worker = worker;
-  memcpy(task->path, imageDirectory, directoryLen * sizeof(wchar_t));
-  memcpy(task->path + directoryLen, app.files[app.currentIndex].name, (nameLen + 1) * sizeof(wchar_t));
-  worker->next = app.workers;
-  app.workers = worker;
-  app.active = worker;
-  worker->thread = CreateThread(NULL, 0, decode_worker, task, 0, NULL);
-  if (!worker->thread) {
-    app.active = NULL;
-    HeapFree(GetProcessHeap(), 0, task);
-    app.decodePending = 0;
-    update_title(hwnd, L"thread creation failed");
+  memcpy(imagePath, imageDirectory, directoryLen * sizeof(wchar_t));
+  memcpy(imagePath + directoryLen, app.files[app.currentIndex].name, (nameLen + 1) * sizeof(wchar_t));
+  image = decode_image(imagePath);
+  if (app.spaceHeld && !app.repeatPlayback &&
+      (DWORD)(GetTickCount() - app.spaceHoldStart) >= 500)
+    app.repeatPlayback = 1;
+  app.decodePending = 0;
+  if (!image) {
+    update_title(hwnd, L"decode failed");
+    if (app.spaceHeld && app.repeatPlayback) show_next_photo(hwnd);
+    else reset_slideshow_timer(hwnd);
+    return;
+  }
+  if (!app.target) create_render_target();
+  if (app.target && SUCCEEDED(create_bitmap(image, &bitmap))) {
+    app.candidateImage = image;
+    app.candidateBitmap = bitmap;
+    app.framePending = 1;
+    app.advanceAfterPaint = app.spaceHeld && app.repeatPlayback;
+    InvalidateRect(hwnd, NULL, FALSE);
+  } else {
+    if (bitmap) ID2D1Bitmap_Release(bitmap);
+    free_image(image);
+    update_title(hwnd, L"Direct2D bitmap upload failed");
+    if (app.spaceHeld && app.repeatPlayback) show_next_photo(hwnd);
+    else reset_slideshow_timer(hwnd);
   }
 }
 
@@ -1022,33 +1060,23 @@ static void delete_current_photo(HWND hwnd)
   wchar_t path[32768];
   size_t directoryLen, nameLen;
   size_t deleteIndex, i;
-  int restartPending = 0;
   if (!app.fileCount) return;
   deleteIndex = app.image ? app.displayedIndex : app.currentIndex;
   if (deleteIndex >= app.fileCount) deleteIndex = app.currentIndex % app.fileCount;
-  if (app.active && app.currentIndex == deleteIndex && app.decodePending) {
-    InterlockedExchange(&app.active->cancel, 1);
-    if (app.active->thread) WaitForSingleObject(app.active->thread, INFINITE);
-    app.decodePending = 0;
-    restartPending = 1;
-  }
   if (!get_image_directory(path, 32768)) {
     update_title(hwnd, L"delete failed");
-    if (restartPending) show_index(hwnd, app.currentIndex);
     return;
   }
   directoryLen = wcslen(path);
   nameLen = wcslen(app.files[deleteIndex].name);
   if (directoryLen + nameLen >= 32768) {
     update_title(hwnd, L"delete failed");
-    if (restartPending) show_index(hwnd, app.currentIndex);
     return;
   }
   memcpy(path + directoryLen, app.files[deleteIndex].name, (nameLen + 1) * sizeof(wchar_t));
   if (!DeleteFileW(path)) {
     update_title(hwnd, L"delete failed");
-    if (restartPending) show_index(hwnd, app.currentIndex);
-    else reset_slideshow_timer(hwnd);
+    reset_slideshow_timer(hwnd);
     return;
   }
 
@@ -1063,8 +1091,6 @@ static void delete_current_photo(HWND hwnd)
     KillTimer(hwnd, TIMER_SPACE_HOLD);
     app.slideshowTimerActive = 0;
     app.spaceHeld = app.repeatPlayback = 0;
-    if (app.active) InterlockedExchange(&app.active->cancel, 1);
-    app.generation++;
     app.decodePending = app.framePending = app.advanceAfterPaint = 0;
     if (app.candidateBitmap) { ID2D1Bitmap_Release(app.candidateBitmap); app.candidateBitmap = NULL; }
     if (app.bitmap) { ID2D1Bitmap_Release(app.bitmap); app.bitmap = NULL; }
@@ -1147,10 +1173,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   case WM_FEATURE_STATE:
     return (app.randomPlayback ? 1 : 0) |
       2 | 4 | 8 | 16;
-  case WM_HEADLESS_DELAY_NEXT:
-    if (InterlockedCompareExchange(&headlessSmokeMode, 0, 0))
-      InterlockedExchange(&headlessDecodeDelayMs, 700);
-    return 0;
   case WM_HEADLESS_DRAW_TEST: {
     BITMAPINFO info;
     HDC dc;
@@ -1213,46 +1235,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   }
 #endif
   case WM_CREATE: {
-    wchar_t pattern[32768];
-    WIN32_FIND_DATAW fd;
-    HANDLE find;
-    size_t initialIndex = 0;
-    size_t directoryLen;
-    const wchar_t *startupName = startupImagePath && startupImagePath[0]
-      ? startupImagePath + startupImageDirectoryLength : NULL;
-#ifdef FASTJPEG_HEADLESS_TEST
-    if (headlessSmokeMode && headlessImageDirectory && headlessImageDirectory[0])
-      startupName = NULL;
-#endif
-    if (!get_image_directory(pattern, 32768)) {
-      update_title(hwnd, L"image path too long");
-      return 0;
-    }
-    directoryLen = wcslen(pattern);
-    if (directoryLen + 1 >= sizeof(pattern) / sizeof(pattern[0])) {
-      update_title(hwnd, L"image path too long");
-      return 0;
-    }
-    pattern[directoryLen] = L'*';
-    pattern[directoryLen + 1] = 0;
-    find = FindFirstFileW(pattern, &fd);
-    if (find != INVALID_HANDLE_VALUE) {
-      do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && is_jpeg_name(fd.cFileName)) add_file(fd.cFileName, &fd.ftLastWriteTime); }
-      while (FindNextFileW(find, &fd));
-      FindClose(find);
-    }
-    if (startupName && find_file_index(startupName) == app.fileCount)
-      add_file(startupName, NULL);
-    sort_files();
-    if (startupName) {
-      size_t selectedIndex = find_file_index(startupName);
-      if (selectedIndex < app.fileCount) initialIndex = selectedIndex;
-    }
+    size_t initialIndex = enumerate_image_directory();
     if (FAILED(create_render_target())) update_title(hwnd, L"Direct2D initialization failed");
     if (app.fileCount) show_index(hwnd, initialIndex); else update_title(hwnd, NULL);
     return 0;
   }
   case WM_KEYDOWN:
+    if (wp == L'L' && !(lp & (1L << 30))) {
+      open_image_dialog(hwnd);
+      return 0;
+    }
     if (wp == VK_TAB) {
       if (!(lp & (1L << 30))) {
         app.showFilename = !app.showFilename;
@@ -1302,6 +1294,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         app.spaceHeld = 1;
         app.repeatPlayback = 0;
         app.advanceAfterPaint = 0;
+        app.spaceHoldStart = GetTickCount();
         SetTimer(hwnd, TIMER_SPACE_HOLD, 500, NULL);
         show_next_photo(hwnd);
       }
@@ -1314,11 +1307,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       app.spaceHeld = 0;
       app.repeatPlayback = 0;
       app.advanceAfterPaint = 0;
+      app.spaceHoldStart = 0;
       KillTimer(hwnd, TIMER_SPACE_HOLD);
       reset_slideshow_timer(hwnd);
       return 0;
     }
     break;
+  case WM_MOUSEWHEEL: {
+    SHORT delta = (SHORT)HIWORD(wp);
+    if (delta > 0) show_previous_photo(hwnd);
+    else if (delta < 0) show_next_photo(hwnd);
+    return 0;
+  }
   case WM_RBUTTONUP: {
     POINT point;
     GetCursorPos(&point);
@@ -1342,6 +1342,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     break;
   case WM_KILLFOCUS:
     app.spaceHeld = 0; app.repeatPlayback = 0; app.advanceAfterPaint = 0;
+    app.spaceHoldStart = 0;
     KillTimer(hwnd, TIMER_SPACE_HOLD);
     reset_slideshow_timer(hwnd);
     break;
@@ -1365,42 +1366,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       return 0;
     }
     break;
-  case WM_IMAGE_READY: {
-    ImageMessage *message = (ImageMessage *)lp;
-    if (message) {
-      if (message->generation == app.generation) {
-        ID2D1Bitmap *newBitmap = NULL;
-        app.decodePending = 0;
-        if (!app.target) create_render_target();
-        if (app.target && SUCCEEDED(create_bitmap(message->image, &newBitmap))) {
-          if (app.candidateBitmap) ID2D1Bitmap_Release(app.candidateBitmap);
-          free_image(app.candidateImage);
-          app.candidateImage = message->image;
-          message->image = NULL;
-          app.candidateBitmap = newBitmap;
-          app.framePending = 1;
-          app.advanceAfterPaint = app.spaceHeld && app.repeatPlayback;
-          InvalidateRect(hwnd, NULL, FALSE);
-        } else {
-          if (newBitmap) ID2D1Bitmap_Release(newBitmap);
-          update_title(hwnd, L"Direct2D bitmap upload failed");
-          if (app.spaceHeld && app.repeatPlayback) show_next_photo(hwnd);
-          else reset_slideshow_timer(hwnd);
-        }
-      }
-      free_image(message->image);
-      HeapFree(GetProcessHeap(), 0, message);
-    }
-    return 0;
-  }
-  case WM_DECODE_FAILED:
-    if ((unsigned)wp == app.generation) {
-      app.decodePending = 0;
-      update_title(hwnd, L"decode failed");
-      if (app.spaceHeld && app.repeatPlayback) show_next_photo(hwnd);
-      else reset_slideshow_timer(hwnd);
-    }
-    return 0;
   case WM_SIZE:
     if (wp != SIZE_MINIMIZED) InvalidateRect(hwnd, NULL, FALSE);
     return 0;
@@ -1466,24 +1431,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return 0;
   }
   case WM_DESTROY: {
-    Worker *worker;
     size_t i;
-    InterlockedExchange(&appClosing, 1);
     KillTimer(hwnd, TIMER_SPACE_HOLD);
     KillTimer(hwnd, TIMER_SLIDESHOW);
-    for (worker = app.workers; worker; worker = worker->next) InterlockedExchange(&worker->cancel, 1);
-    for (worker = app.workers; worker; worker = worker->next) {
-      if (worker->thread) { WaitForSingleObject(worker->thread, INFINITE); CloseHandle(worker->thread); }
-    }
-    {
-      MSG pending;
-      while (PeekMessageW(&pending, hwnd, WM_IMAGE_READY, WM_IMAGE_READY, PM_REMOVE)) {
-        ImageMessage *message = (ImageMessage *)pending.lParam;
-        if (message) { free_image(message->image); HeapFree(GetProcessHeap(), 0, message); }
-      }
-    }
-    worker = app.workers;
-    while (worker) { Worker *next = worker->next; HeapFree(GetProcessHeap(), 0, worker); worker = next; }
     for (i = 0; i < app.fileCount; i++) HeapFree(GetProcessHeap(), 0, app.files[i].name);
     if (app.files) HeapFree(GetProcessHeap(), 0, app.files);
     if (app.history) HeapFree(GetProcessHeap(), 0, app.history);
@@ -1521,8 +1471,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   InterlockedExchange(&headlessSmokeMode, headlessSmoke);
   set_startup_image(commandLine, headlessSmoke);
   if (headlessSmoke) {
-    headlessDirectoryLength = GetEnvironmentVariableW(L"JPEG_VIEWER_HEADLESS_DIR",
-      headlessImageDirectory, (DWORD)(sizeof(headlessImageDirectory) / sizeof(headlessImageDirectory[0])));
+    headlessDirectoryLength = GetEnvironmentVariableW(L"JPEG_VIEWER_HEADLESS_DIR", NULL, 0);
     if (headlessDirectoryLength && headlessDirectoryLength <= 32768) {
       headlessImageDirectory = (wchar_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
         (SIZE_T)headlessDirectoryLength * sizeof(wchar_t));
