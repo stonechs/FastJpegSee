@@ -15,9 +15,11 @@ foreach ($arch in $architectures) {
   if ($arch -eq 'x86') {
     $gcc = 'D:\tools\winlibs-i686\toolchain\mingw32\bin\i686-w64-mingw32-gcc.exe'
     $cpuFlags = @('-march=i686', '-mtune=generic')
+    $entrySymbol = '_FastJpegEntry@0'
   } else {
     $gcc = (Get-Command x86_64-w64-mingw32-gcc.exe -ErrorAction Stop).Source
     $cpuFlags = @('-march=native', '-mtune=native')
+    $entrySymbol = 'FastJpegEntry'
   }
   if (-not (Test-Path $gcc)) { throw "GCC not found: $gcc" }
 
@@ -36,13 +38,14 @@ foreach ($arch in $architectures) {
   $compileFlags = @('-Oz', '-DNDEBUG', '-mcrtdll=msvcrt-os') + $cpuFlags + $testFlags + @(
     '-flto', '-ffunction-sections', '-fdata-sections',
     '-fno-stack-protector', '-fno-unwind-tables',
-    '-fno-asynchronous-unwind-tables', '-mwindows', '-municode',
+    '-fno-asynchronous-unwind-tables', '-mwindows', '-nostartfiles', '-nostdlib',
     '-DUNICODE', '-D_UNICODE',
     (Join-Path $root 'src\jpeg_viewer.c'),
-    '-o', $exe, "-Wl,-Map,$map", '-Wl,--gc-sections',
+    (Join-Path $root 'src\app_entry.c'),
+    '-o', $exe, "-Wl,-Map,$map", "-Wl,-e,$entrySymbol", '-Wl,--gc-sections',
     '-Wl,--strip-all', '-Wl,--disable-dynamicbase',
     '-Wl,--disable-reloc-section', '-ld2d1', '-lgdi32',
-    '-luser32', '-lkernel32', '-lole32', '-lwindowscodecs', '-luuid'
+    '-luser32', '-lkernel32', '-lole32', '-lwindowscodecs', '-luuid', '-lmsvcrt-os', '-lgcc'
   )
   & $gcc @compileFlags
   if ($LASTEXITCODE -ne 0) { throw "$arch WIC link failed ($LASTEXITCODE)" }

@@ -864,15 +864,12 @@ static void calculate_windowed_rect(HWND hwnd, RECT *windowRect)
     }
   }
 
-  if ((long long)maxClientWidth * imageHeight <=
-      (long long)maxClientHeight * imageWidth) {
+  clientHeight = MulDiv(maxClientWidth, imageHeight, imageWidth);
+  if (clientHeight >= 0 && clientHeight <= maxClientHeight) {
     clientWidth = maxClientWidth;
-    clientHeight = (int)(((long long)clientWidth * imageHeight + imageWidth / 2) /
-      imageWidth);
   } else {
     clientHeight = maxClientHeight;
-    clientWidth = (int)(((long long)clientHeight * imageWidth + imageHeight / 2) /
-      imageHeight);
+    clientWidth = MulDiv(maxClientHeight, imageWidth, imageHeight);
   }
   if (clientWidth < 1 || clientHeight < 1) return;
 
