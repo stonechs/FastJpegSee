@@ -10,7 +10,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File script\build_release.ps1 -Ar
 
 支持 `x86`、`x64` 或 `all`。版本默认读取根目录 `VERSION`；可通过 `-Version` 覆盖。正式构建保留 map，链接 WIC、COM、Direct2D 系统库，不链接 libjpeg-turbo。使用 `-HeadlessTest` 可在 `work/` 生成带测试钩子的构建；该选项不写入 `dist/`。
 
-常规 x86/x64 使用 Clang 23.1.5 的 MSVC COFF target 编译，并由 LLVM `lld-link` 23.1.5 完成 LTO 链接。构建启用 `-Oz`、函数/数据分节并关闭栈保护；链接时使用自定义入口、`/nodefaultlib`、`/fixed` 和 `/dynamicbase:no`。x86 不含 `.pdata`；x64 保留 36 B Windows unwind 目录。C 运行库通过现有 MSVCRT 兼容路径动态导入 `msvcrt.dll`，不直接导入 UCRT。使用 `-HeadlessTest` 会在 `work/` 生成带测试钩子的构建；该选项不写入 `dist/`。
+常规 x86/x64 使用 Clang 23.1.5 的 GNU target，并由对应 WinLibs GNU ld 2.47.20260726 链接。构建启用 `-Oz`、函数/数据分节，关闭栈保护与 unwind 表；不启用 LTO，因为本机 GNU ld 没有匹配的 `LLVMgold.dll`。自定义入口和 `-nostartfiles -nostdlib` 排除 MinGW 启动运行时；C 运行库动态导入 `msvcrt.dll`。使用 `-HeadlessTest` 会在 `work/` 生成带测试钩子的构建；该选项不写入 `dist/`。
 
 ## WIC 处理路径
 

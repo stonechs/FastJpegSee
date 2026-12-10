@@ -1,5 +1,11 @@
 # 已知问题与失败记录
 
+## 2026-12-10：Clang GNU ld x64 冒烟计时断言偶发
+
+- 现象：`script/build_release.ps1 -Architecture all -HeadlessTest` 后首次运行 `headless_smoke.ps1`，x86 通过，x64 在 `One-second slideshow timer did not request the next photo.` 处失败。
+- 复测：不改二进制和源码，立即对同一个 x64 测试 EXE 重跑通过；独立验证又连续运行三次，全部通过（含 322 字符以上长路径枚举/解码/删除）。
+- 结论：本次失败未能复现，具体触发原因未定位；继续观察，不据此修改正式定时逻辑。
+
 ## 2026-12-03：优化构建的窗口过程异常退出
 
 - 现象：在当前 MinGW x86 工具链下，以 `-O1` 或 `-O3` 优化整个 `window_proc` 时，隐藏启动后进程以 `0xC000041D` 退出；`-O0` 全量构建可运行，但体积增至约 846 KB。

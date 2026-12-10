@@ -6,13 +6,14 @@
 
 源码版本为 `V2.0.12`。JPEG 查看器的图像解码和 EXIF 读取使用 Windows Imaging Component（WIC），窗口、目录枚举、播放控制和 Direct2D 绘制仍由 C 实现。
 
-## V2.0.12：正式 x86/x64 构建改用 Clang + LLVM LLD
+## V2.0.12：正式 x86/x64 构建改用 Clang GNU target + GNU ld
 
-- 常规 x86/x64 构建使用 Clang 23.1.5、`lld-link` 23.1.5、`-Oz` 和 LTO；自定义 `FastJpegEntry` 与 `/nodefaultlib` 排除 CRT 启动代码。`script/build_crinkler.ps1` 仍单独使用 Crinkler 链接。
-- 通过现有 `FASTJPEG_CRINKLER` 兼容路径将宽字符格式化函数从 UCRT 实现改为运行时解析 `msvcrt.dll`；PE 直接导入 `msvcrt.dll`，未发现 UCRT/API-set CRT 导入。
-- x86 为 18,432 B，map 为 34,658 B；x64 为 21,504 B，map 为 36,390 B。对比此前 GCC 正式件，x86 缩小 2,048 B，x64 增大 512 B。x64 PE 保留 36 B `.pdata` 展开目录；两种架构均无 `.reloc` 节。
+- 常规 x86/x64 使用 Clang 23.1.5 的 GNU target 和 MinGW GNU ld 2.47.20260726，编译启用 `-Oz`，不启用 LTO。当前环境没有可供 GNU ld 使用的兼容 `LLVMgold.dll`；GNU ld 直接链接原生 COFF 对象。
+- 使用自定义 `FastJpegEntry`、`-nostartfiles -nostdlib`，并从 map 确认未链接 MinGW CRT 启动、TLS 初始化、异常处理器或伪重定位运行时代码。GNU ld map 中存在同地址的空伪重定位边界符号，不包含重定位项或运行时处理器。
+- PE 动态导入 `msvcrt.dll`，没有 UCRT/API-set CRT 导入；x86/x64 均无 `.reloc` 或 `.pdata` 节。
+- x86 为 17,408 B，map 为 771,570 B；x64 为 20,992 B，map 为 1,237,823 B。相比替换前的 GCC 正式件，x86 缩小 3,072 B（15%），x64 大小相同。
 - x86 Crinkler 正式件沿用原构建，大小 9,285 B，Code 分区 11,979 B。
-- x86/x64 无头冒烟通过，覆盖叠层、幻灯片、导航、删除和 319 字符以上路径枚举/解码/删除。替换前交付件备份在 `work/backup-v2.0.12-pre-clang-lld-20261210/`。详细交付件和 SHA-256 见 [`release_v2.0.12.md`](release_v2.0.12.md)。
+- x86 无头冒烟通过；x64 首次运行的 1 秒幻灯片断言失败，立即重跑及独立连续三次复测均通过，未能复现。其他覆盖包括叠层、导航、删除和 322 字符以上路径枚举/解码/删除。替换前 LLD 交付件备份在 `work/backup-v2.0.12-pre-clang-gnu-20261210/`。详细交付件和 SHA-256 见 [`release_v2.0.12.md`](release_v2.0.12.md)。
 
 ## V2.0.11：C 运行库依赖
 
