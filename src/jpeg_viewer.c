@@ -25,6 +25,7 @@
 #define WM_SLIDESHOW_STATE (WM_APP + 9)
 #define WM_METADATA_STATE (WM_APP + 10)
 #define WM_FEATURE_STATE (WM_APP + 11)
+#define WM_ROTATION_STATE (WM_APP + 12)
 #define HEADLESS_WIDTH 1920
 #define HEADLESS_HEIGHT 1080
 #endif
@@ -87,6 +88,8 @@ typedef struct {
   int slideshowTimerActive;
   int fullscreen;
   int randomPlayback;
+  int controlDown;
+  int rotationQuarterTurns;
   DWORD spaceHoldStart;
   unsigned randomState;
   RECT windowedRect;
@@ -842,6 +845,43 @@ static HRESULT create_bitmap(ImageData *image, ID2D1Bitmap **bitmap)
     (UINT32)image->width * 4, &props, bitmap);
 }
 
+static void draw_oriented_bitmap(ID2D1DCRenderTarget *target, ID2D1Bitmap *bitmap,
+                                 const ImageData *frame, D2D1_SIZE_F client)
+{
+  float displayWidth = (app.rotationQuarterTurns & 1) ? (float)frame->height : (float)frame->width;
+  float displayHeight = (app.rotationQuarterTurns & 1) ? (float)frame->width : (float)frame->height;
+  float sx = client.width / displayWidth;
+  float sy = client.height / displayHeight;
+  float scale = sx < sy ? sx : sy;
+  float width = frame->width * scale, height = frame->height * scale;
+  float centerX = client.width * 0.5f, centerY = client.height * 0.5f;
+  D2D1_RECT_F dest = {centerX - width * 0.5f, centerY - height * 0.5f,
+                      centerX + width * 0.5f, centerY + height * 0.5f};
+  D2D1_MATRIX_3X2_F transform;
+  switch (app.rotationQuarterTurns & 3) {
+  case 1:
+    transform = (D2D1_MATRIX_3X2_F){0.0f, 1.0f, -1.0f, 0.0f,
+                                    centerX + centerY, centerY - centerX};
+    break;
+  case 2:
+    transform = (D2D1_MATRIX_3X2_F){-1.0f, 0.0f, 0.0f, -1.0f,
+                                    centerX * 2.0f, centerY * 2.0f};
+    break;
+  case 3:
+    transform = (D2D1_MATRIX_3X2_F){0.0f, -1.0f, 1.0f, 0.0f,
+                                    centerX - centerY, centerX + centerY};
+    break;
+  default:
+    transform = (D2D1_MATRIX_3X2_F){1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    break;
+  }
+  ID2D1DCRenderTarget_SetTransform(target, &transform);
+  ID2D1DCRenderTarget_DrawBitmap(target, bitmap, &dest, 1.0f,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+  transform = (D2D1_MATRIX_3X2_F){1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+  ID2D1DCRenderTarget_SetTransform(target, &transform);
+}
+
 static void reset_slideshow_timer(HWND hwnd)
 {
   KillTimer(hwnd, TIMER_SLIDESHOW);
@@ -1173,6 +1213,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   case WM_FEATURE_STATE:
     return (app.randomPlayback ? 1 : 0) |
       2 | 4 | 8 | 16;
+  case WM_ROTATION_STATE:
+    return app.rotationQuarterTurns & 3;
   case WM_HEADLESS_DRAW_TEST: {
     BITMAPINFO info;
     HDC dc;
@@ -1205,21 +1247,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     hr = ID2D1DCRenderTarget_BindDC(app.target, dc, &bounds);
     if (SUCCEEDED(hr)) {
       D2D1_SIZE_F client = {(float)HEADLESS_WIDTH, (float)HEADLESS_HEIGHT};
-      float sx = client.width / (float)frame->width;
-      float sy = client.height / (float)frame->height;
-      float scale = sx < sy ? sx : sy;
-      float w = frame->width * scale, h = frame->height * scale;
-      D2D1_RECT_F dest = {(client.width - w) * 0.5f, (client.height - h) * 0.5f,
-                          (client.width + w) * 0.5f, (client.height + h) * 0.5f};
       ID2D1DCRenderTarget_BeginDraw(app.target);
       D2D1_COLOR_F clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
       ID2D1DCRenderTarget_Clear(app.target, &clearColor);
-      ID2D1DCRenderTarget_DrawBitmap(app.target, frameBitmap, &dest, 1.0f,
-        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+      draw_oriented_bitmap(app.target, frameBitmap, frame, client);
       hr = ID2D1DCRenderTarget_EndDraw(app.target, NULL, NULL);
       if (SUCCEEDED(hr)) {
+        int sampleX = wp ? (int)wp : HEADLESS_WIDTH / 2;
+        int sampleY = lp ? (int)lp : HEADLESS_HEIGHT / 2;
         unsigned char *pixel = (unsigned char *)bits +
-          ((HEADLESS_HEIGHT / 2) * HEADLESS_WIDTH + HEADLESS_WIDTH / 2) * 4;
+          (sampleY * HEADLESS_WIDTH + sampleX) * 4;
         app.successfulDraws++;
         result = ((LRESULT)pixel[2] << 16) | ((LRESULT)pixel[1] << 8) | pixel[0];
         commit_candidate_frame(hwnd);
@@ -1241,6 +1278,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return 0;
   }
   case WM_KEYDOWN:
+    if (wp == VK_CONTROL) { app.controlDown = 1; return 0; }
     if (wp == L'L' && !(lp & (1L << 30))) {
       open_image_dialog(hwnd);
       return 0;
@@ -1276,8 +1314,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       return 0;
     }
     if (wp == L'R' && !(lp & (1L << 30))) {
-      app.randomPlayback = !app.randomPlayback;
-      reset_slideshow_timer(hwnd);
+      if (app.controlDown) {
+        app.rotationQuarterTurns = (app.rotationQuarterTurns + 1) & 3;
+        InvalidateRect(hwnd, NULL, FALSE);
+      } else {
+        app.randomPlayback = !app.randomPlayback;
+        reset_slideshow_timer(hwnd);
+      }
       return 0;
     }
     if (wp == VK_APPS || (wp == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000))) {
@@ -1303,6 +1346,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (wp == VK_ESCAPE) { DestroyWindow(hwnd); return 0; }
     break;
   case WM_KEYUP:
+    if (wp == VK_CONTROL) { app.controlDown = 0; return 0; }
     if (wp == VK_SPACE) {
       app.spaceHeld = 0;
       app.repeatPlayback = 0;
@@ -1343,6 +1387,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   case WM_KILLFOCUS:
     app.spaceHeld = 0; app.repeatPlayback = 0; app.advanceAfterPaint = 0;
     app.spaceHoldStart = 0;
+    app.controlDown = 0;
     KillTimer(hwnd, TIMER_SPACE_HOLD);
     reset_slideshow_timer(hwnd);
     break;
@@ -1390,14 +1435,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         D2D1_COLOR_F clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
         ID2D1DCRenderTarget_Clear(app.target, &clearColor);
         if (frame && frameBitmap) {
-          float sx = client.width / (float)frame->width;
-          float sy = client.height / (float)frame->height;
-          float scale = sx < sy ? sx : sy;
-          float w = frame->width * scale, h = frame->height * scale;
-          D2D1_RECT_F dest = {(client.width - w) * 0.5f, (client.height - h) * 0.5f,
-                              (client.width + w) * 0.5f, (client.height + h) * 0.5f};
-          ID2D1DCRenderTarget_DrawBitmap(app.target, frameBitmap, &dest, 1.0f,
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+          draw_oriented_bitmap(app.target, frameBitmap, frame, client);
         }
         {
           HRESULT drawResult = ID2D1DCRenderTarget_EndDraw(app.target, NULL, NULL);
