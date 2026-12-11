@@ -38,4 +38,4 @@ SHA-256：
 - `dist/V2.0.15/FastJpegSee-V2.0.15-x64.exe`
 - `dist/V2.0.15/FastJpegSee-V2.0.15-x86_Crinkler.exe`
 
-尚未推送或发布 GitHub Release。
+GitHub Release 仅上传上述三个 EXE；map 文件保留在本地交付目录。
