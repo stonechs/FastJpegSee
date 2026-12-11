@@ -16,6 +16,7 @@
 #include <string.h>
 #include <wchar.h>
 
+#define WM_OPEN_IMAGE_DIALOG (WM_APP + 1)
 #ifdef FASTJPEG_HEADLESS_TEST
 #define WM_DRAW_COUNT (WM_APP + 3)
 #define WM_HEADLESS_DRAW_TEST (WM_APP + 4)
@@ -26,6 +27,7 @@
 #define WM_METADATA_STATE (WM_APP + 10)
 #define WM_FEATURE_STATE (WM_APP + 11)
 #define WM_ROTATION_STATE (WM_APP + 12)
+#define WM_OPEN_DIALOG_STATE (WM_APP + 13)
 #define HEADLESS_WIDTH 1920
 #define HEADLESS_HEIGHT 1080
 #endif
@@ -101,6 +103,7 @@ typedef struct {
 static Viewer app;
 #ifdef FASTJPEG_HEADLESS_TEST
 static volatile LONG headlessSmokeMode = 0;
+static volatile LONG headlessOpenDialogRequested = 0;
 static wchar_t *headlessImageDirectory;
 #endif
 static wchar_t *startupImagePath;
@@ -1215,6 +1218,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       2 | 4 | 8 | 16;
   case WM_ROTATION_STATE:
     return app.rotationQuarterTurns & 3;
+  case WM_OPEN_DIALOG_STATE:
+    return InterlockedCompareExchange(&headlessOpenDialogRequested, 0, 0);
   case WM_HEADLESS_DRAW_TEST: {
     BITMAPINFO info;
     HDC dc;
@@ -1274,9 +1279,22 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   case WM_CREATE: {
     size_t initialIndex = enumerate_image_directory();
     if (FAILED(create_render_target())) update_title(hwnd, L"Direct2D initialization failed");
-    if (app.fileCount) show_index(hwnd, initialIndex); else update_title(hwnd, NULL);
+    if (app.fileCount) show_index(hwnd, initialIndex);
+    else {
+      update_title(hwnd, NULL);
+      PostMessageW(hwnd, WM_OPEN_IMAGE_DIALOG, 0, 0);
+    }
     return 0;
   }
+  case WM_OPEN_IMAGE_DIALOG:
+#ifdef FASTJPEG_HEADLESS_TEST
+    if (InterlockedCompareExchange(&headlessSmokeMode, 0, 0)) {
+      InterlockedExchange(&headlessOpenDialogRequested, 1);
+      return 0;
+    }
+#endif
+    open_image_dialog(hwnd);
+    return 0;
   case WM_KEYDOWN:
     if (wp == VK_CONTROL) { app.controlDown = 1; return 0; }
     if (wp == L'L' && !(lp & (1L << 30))) {

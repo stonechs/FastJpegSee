@@ -117,6 +117,8 @@ function ConvertTo-ExtendedPath([string]$path) {
 
 $process = $null
 $longPathProcess = $null
+$emptyDialogProcess = $null
+$emptyDir = $null
 $longDir = $null
 try {
     $process = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory $imageDirectory -WindowStyle Hidden -PassThru
@@ -249,6 +251,31 @@ try {
     [void][Win32Smoke]::SendMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     if (-not $process.HasExited) { Wait-Process -Id $process.Id -Timeout 10 }
 
+    # An empty working directory should request the file picker after window creation.
+    $emptyDir = Join-Path $imageDirectory ('zz_empty_startup_' + [guid]::NewGuid().ToString('N'))
+    if (-not [Win32Smoke]::CreateDirectory($emptyDir, [IntPtr]::Zero)) {
+        throw "Could not create empty-directory fixture (Win32=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+    }
+    $env:JPEG_VIEWER_HEADLESS_DIR = $emptyDir
+    $emptyDialogProcess = Start-Process -FilePath $exe -ArgumentList '--headless-smoke' -WorkingDirectory $imageDirectory -WindowStyle Hidden -PassThru
+    $emptyWindow = [IntPtr]::Zero
+    for ($i = 0; $i -lt 100; $i++) {
+        Start-Sleep -Milliseconds 100
+        $emptyDialogProcess.Refresh()
+        if ($emptyDialogProcess.HasExited) { throw "Empty-directory viewer exited early with code $($emptyDialogProcess.ExitCode)." }
+        $emptyWindow = Get-AppWindow $emptyDialogProcess.Id
+        if ($emptyWindow -ne [IntPtr]::Zero -and (Get-AppTitle $emptyWindow) -match 'No JPG/JPEG files') { break }
+    }
+    $dialogRequested = 0
+    for ($i = 0; $i -lt 50; $i++) {
+        $dialogRequested = [Win32Smoke]::SendMessage($emptyWindow, 0x800D, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+        if ($dialogRequested -ne 0) { break }
+        Start-Sleep -Milliseconds 20
+    }
+    if ($dialogRequested -eq 0) { throw 'Empty working directory did not request the file picker.' }
+    [void][Win32Smoke]::SendMessage($emptyWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not $emptyDialogProcess.HasExited) { Wait-Process -Id $emptyDialogProcess.Id -Timeout 10 }
+
     # Exercise enumeration, _wfopen decoding, and DeleteFileW beyond MAX_PATH.
     $longParent = Join-Path $imageDirectory ('zz_long_path_' + [guid]::NewGuid().ToString('N'))
     $longDir = $longParent + '\' + ('L' * 220)
@@ -288,11 +315,12 @@ try {
             if (Get-Process -Id $longPathProcess.Id -ErrorAction SilentlyContinue) { throw }
         }
     }
-    Write-Output "PASS: Ctrl+R rotation cycle/persistence; Tab filename/metadata overlay; slideshow/navigation/deletion; long-path enumeration/decode/delete at $($longDir.Length)+ characters."
+    Write-Output "PASS: empty-directory file-picker request; Ctrl+R rotation cycle/persistence; Tab filename/metadata overlay; slideshow/navigation/deletion; long-path enumeration/decode/delete at $($longDir.Length)+ characters."
 }
 finally {
     if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }
     if ($longPathProcess -and -not $longPathProcess.HasExited) { Stop-Process -Id $longPathProcess.Id -Force }
+    if ($emptyDialogProcess -and -not $emptyDialogProcess.HasExited) { Stop-Process -Id $emptyDialogProcess.Id -Force }
     Remove-Item Env:\JPEG_VIEWER_HEADLESS_DIR -ErrorAction SilentlyContinue
     if ($longDir) {
         $extendedPhoto = ConvertTo-ExtendedPath ($longDir + '\long_path_fixture.jpg')
@@ -302,5 +330,6 @@ finally {
         [void][Win32Smoke]::RemoveDirectory($extendedDir)
         [void][Win32Smoke]::RemoveDirectory($extendedParent)
     }
+    if ($emptyDir -and (Test-Path -LiteralPath $emptyDir)) { Remove-Item -LiteralPath $emptyDir -Force }
     Remove-Item -LiteralPath $extras -Force -ErrorAction SilentlyContinue
 }
