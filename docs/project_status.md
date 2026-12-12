@@ -4,7 +4,12 @@
 
 ## 当前版本
 
-源码版本为 `V2.0.16`。JPEG 查看器的图像解码和 EXIF 读取使用 Windows Imaging Component（WIC），窗口、目录枚举、播放控制和 Direct2D 绘制仍由 C 实现。
+源码版本为 `V2.0.17`。JPEG 查看器的图像解码和 EXIF 读取使用 Windows Imaging Component（WIC），窗口、目录枚举、播放控制和 Direct2D 绘制仍由 C 实现。
+
+## V2.0.17：正式版嵌入 32×32 图标
+
+- 将选定的放大镜照片图标作为 32×32、4-bit/16 色 Windows 图标资源嵌入常规 x86、x64 正式 EXE。x86 Crinkler 构建保持原状，不包含图标。
+- x86、x64 正式 EXE 均读回到与候选图一致的 32×32 图标；构建与文件哈希见 [`release_v2.0.17.md`](release_v2.0.17.md)。
 
 ## V2.0.16：空目录时打开文件选择框
 

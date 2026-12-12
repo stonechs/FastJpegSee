@@ -20,12 +20,14 @@ foreach ($arch in $architectures) {
     $cpuFlags = @('-march=i686', '-mtune=generic')
     $entrySymbol = '_FastJpegEntry@0'
     $archName = 'x86'
+    $resourceTarget = 'pe-i386'
   } else {
     $target = 'x86_64-w64-windows-gnu'
     $sysroot = 'C:\Users\maco\AppData\Local\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64'
     $cpuFlags = @('-march=native', '-mtune=native')
     $entrySymbol = 'FastJpegEntry'
     $archName = 'x64'
+    $resourceTarget = 'pe-x86-64'
   }
   if (-not (Test-Path (Join-Path $sysroot 'bin\ld.exe'))) { throw "$arch GNU ld missing under $sysroot" }
 
@@ -40,6 +42,14 @@ foreach ($arch in $architectures) {
 
   $exe = Join-Path $outputDirectory "FastJpegSee-$versionDirectory-$archName$suffix.exe"
   $map = Join-Path $outputDirectory "FastJpegSee-$versionDirectory-$archName$suffix.map"
+  $windres = Join-Path $sysroot 'bin\windres.exe'
+  $resourceObject = Join-Path $buildDirectory 'FastJpegSee_icon.o'
+  if (-not (Test-Path $windres)) { throw "$arch windres missing: $windres" }
+  Push-Location (Join-Path $root 'assets')
+  try {
+    & $windres -i 'FastJpegSee.rc' -O coff -F $resourceTarget -o $resourceObject
+    if ($LASTEXITCODE -ne 0) { throw "$arch windres resource compile failed ($LASTEXITCODE)" }
+  } finally { Pop-Location }
   $testFlags = if ($HeadlessTest) { @('-DFASTJPEG_HEADLESS_TEST') } else { @() }
   $args = @(
     "--target=$target", "--sysroot=$sysroot", '-B', (Join-Path $sysroot 'bin'),
@@ -50,6 +60,7 @@ foreach ($arch in $architectures) {
     '-mwindows', '-nostartfiles', '-nostdlib', '-DUNICODE', '-D_UNICODE',
     (Join-Path $root 'src\jpeg_viewer.c'),
     (Join-Path $root 'src\app_entry.c'),
+    $resourceObject,
     '-o', $exe, "-Wl,-Map,$map", "-Wl,-e,$entrySymbol", '-Wl,--gc-sections',
     '-Wl,--strip-all', '-Wl,--disable-dynamicbase', '-Wl,--disable-reloc-section',
     '-ld2d1', '-lgdi32', '-luser32', '-lkernel32', '-lcomdlg32', '-lole32', '-lwindowscodecs',
