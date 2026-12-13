@@ -977,7 +977,7 @@ static void toggle_fullscreen(HWND hwnd)
     SetWindowLongPtrW(hwnd, GWL_STYLE,
       (style & ~(LONG_PTR)WS_POPUP) | WS_OVERLAPPEDWINDOW);
     calculate_windowed_rect(hwnd, &app.windowedRect);
-    SetWindowPos(hwnd, HWND_TOP,
+    SetWindowPos(hwnd, HWND_NOTOPMOST,
       app.windowedRect.left, app.windowedRect.top,
       app.windowedRect.right - app.windowedRect.left,
       app.windowedRect.bottom - app.windowedRect.top,
@@ -994,7 +994,7 @@ static void toggle_fullscreen(HWND hwnd)
     style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     SetWindowLongPtrW(hwnd, GWL_STYLE,
       (style & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
-    SetWindowPos(hwnd, HWND_TOPMOST,
+    SetWindowPos(hwnd, HWND_TOP,
       monitorInfo.rcMonitor.left, monitorInfo.rcMonitor.top,
       monitorInfo.rcMonitor.right - monitorInfo.rcMonitor.left,
       monitorInfo.rcMonitor.bottom - monitorInfo.rcMonitor.top,
