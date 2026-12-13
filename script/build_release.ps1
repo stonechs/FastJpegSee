@@ -63,7 +63,7 @@ foreach ($arch in $architectures) {
     $resourceObject,
     '-o', $exe, "-Wl,-Map,$map", "-Wl,-e,$entrySymbol", '-Wl,--gc-sections',
     '-Wl,--strip-all', '-Wl,--disable-dynamicbase', '-Wl,--disable-reloc-section',
-    '-ld2d1', '-lgdi32', '-luser32', '-lkernel32', '-lcomdlg32', '-lole32', '-lwindowscodecs',
+    '-ld2d1', '-ld3d11', '-lgdi32', '-luser32', '-lkernel32', '-lcomdlg32', '-lole32', '-lwindowscodecs',
     '-luuid', '-lmsvcrt-os', '-lgcc'
   )
   & $clang @args

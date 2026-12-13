@@ -4,6 +4,10 @@
 
 窗口启动时若枚举不到 JPG/JPEG，不在 `WM_CREATE` 中直接开启模态对话框，而是投递内部消息，等窗口创建完成、进入消息循环后再打开现有文件选择框。取消选择不关闭查看器。有效的关联文件和有图目录启动均不改变原有流程；测试构建拦截该请求，避免自动化回归弹出交互窗口。
 
+## 2026-12-13：采用 Direct2D 1.1 高质量立方缩放
+
+Direct2D 1.1 device context 负责缩放，并使用 `D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC`。为尽量保留窗口与 GDI 文件名叠层，device context 绘制到 GDI 兼容的 BGRA 目标，再通过 HDC 显示；使用 D3D11 BGRA 设备并在硬件设备创建失败时回退到 WARP。
+
 ## 2026-12-13：全屏查看器使用普通窗口 Z 序
 
 全屏切换使用 `HWND_TOP` 将窗口放到普通 Z 序顶部，而不使用 `HWND_TOPMOST`；退出全屏时使用 `HWND_NOTOPMOST` 明确移出置顶层。全屏尺寸与覆盖显示器的行为不变。

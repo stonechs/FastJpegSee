@@ -5,6 +5,9 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <dxgi.h>
 #include <dxgiformat.h>
 #include <wincodec.h>
 #include <objbase.h>
@@ -74,11 +77,18 @@ typedef struct {
   size_t historyCapacity;
   size_t historyPosition;
   wchar_t *displayedName;
-  ID2D1Factory *factory;
-  ID2D1DCRenderTarget *target;
-  ID2D1Bitmap *bitmap;
+  ID3D11Device *d3dDevice;
+  ID3D11DeviceContext *d3dContext;
+  IDXGIDevice *dxgiDevice;
+  ID2D1Factory1 *factory;
+  ID2D1Device *d2dDevice;
+  ID2D1DeviceContext *target;
+  ID2D1GdiInteropRenderTarget *gdiTarget;
+  ID2D1Bitmap1 *targetBitmap;
+  UINT targetWidth, targetHeight;
+  ID2D1Bitmap1 *bitmap;
   ImageData *image;
-  ID2D1Bitmap *candidateBitmap;
+  ID2D1Bitmap1 *candidateBitmap;
   ImageData *candidateImage;
   int spaceHeld;
   int repeatPlayback;
@@ -574,7 +584,7 @@ static void show_index(HWND hwnd, size_t index);
 static void show_next_photo(HWND hwnd);
 static void reset_slideshow_timer(HWND hwnd);
 static HRESULT create_render_target(void);
-static HRESULT create_bitmap(ImageData *image, ID2D1Bitmap **bitmap);
+static HRESULT create_bitmap(ImageData *image, ID2D1Bitmap1 **bitmap);
 
 static void clear_file_list(void)
 {
@@ -714,12 +724,12 @@ static void start_index(HWND hwnd, size_t index)
   wchar_t imageDirectory[32768];
   wchar_t imagePath[32768];
   ImageData *image;
-  ID2D1Bitmap *bitmap = NULL;
+  ID2D1Bitmap1 *bitmap = NULL;
   size_t directoryLen, nameLen;
   if (!app.fileCount) return;
   KillTimer(hwnd, TIMER_SLIDESHOW);
   app.slideshowTimerActive = 0;
-  if (app.candidateBitmap) { ID2D1Bitmap_Release(app.candidateBitmap); app.candidateBitmap = NULL; }
+  if (app.candidateBitmap) { IUnknown_Release((IUnknown *)app.candidateBitmap); app.candidateBitmap = NULL; }
   free_image(app.candidateImage); app.candidateImage = NULL;
   app.currentIndex = index % app.fileCount;
   app.decodePending = 1;
@@ -755,7 +765,7 @@ static void start_index(HWND hwnd, size_t index)
     app.advanceAfterPaint = app.spaceHeld && app.repeatPlayback;
     InvalidateRect(hwnd, NULL, FALSE);
   } else {
-    if (bitmap) ID2D1Bitmap_Release(bitmap);
+    if (bitmap) IUnknown_Release((IUnknown *)bitmap);
     free_image(image);
     update_title(hwnd, L"Direct2D bitmap upload failed");
     if (app.spaceHeld && app.repeatPlayback) show_next_photo(hwnd);
@@ -812,43 +822,102 @@ static void show_previous_photo(HWND hwnd)
   show_index(hwnd, base ? base - 1 : app.fileCount - 1);
 }
 
+static void release_graphics_resources(void)
+{
+  if (app.bitmap) { IUnknown_Release((IUnknown *)app.bitmap); app.bitmap = NULL; }
+  if (app.candidateBitmap) { IUnknown_Release((IUnknown *)app.candidateBitmap); app.candidateBitmap = NULL; }
+  if (app.target && app.targetBitmap) ID2D1DeviceContext_SetTarget(app.target, NULL);
+  if (app.targetBitmap) { IUnknown_Release((IUnknown *)app.targetBitmap); app.targetBitmap = NULL; }
+  app.targetWidth = app.targetHeight = 0;
+  if (app.gdiTarget) { ID2D1GdiInteropRenderTarget_Release(app.gdiTarget); app.gdiTarget = NULL; }
+  if (app.target) { IUnknown_Release((IUnknown *)app.target); app.target = NULL; }
+  if (app.d2dDevice) { IUnknown_Release((IUnknown *)app.d2dDevice); app.d2dDevice = NULL; }
+  if (app.factory) { IUnknown_Release((IUnknown *)app.factory); app.factory = NULL; }
+  if (app.dxgiDevice) { IDXGIDevice_Release(app.dxgiDevice); app.dxgiDevice = NULL; }
+  if (app.d3dContext) { ID3D11DeviceContext_Release(app.d3dContext); app.d3dContext = NULL; }
+  if (app.d3dDevice) { ID3D11Device_Release(app.d3dDevice); app.d3dDevice = NULL; }
+}
+
 static HRESULT create_render_target(void)
 {
-  D2D1_RENDER_TARGET_PROPERTIES props;
+  D3D_FEATURE_LEVEL featureLevel;
   HRESULT hr;
-  if (!app.factory) {
-    hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
-      &IID_ID2D1Factory, NULL, (void **)&app.factory);
-    if (FAILED(hr)) return hr;
+  if (app.target && app.gdiTarget) return S_OK;
+  hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION,
+    &app.d3dDevice, &featureLevel, &app.d3dContext);
+  if (FAILED(hr)) {
+    hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL,
+      D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION,
+      &app.d3dDevice, &featureLevel, &app.d3dContext);
   }
-  if (app.target) return S_OK;
+  if (FAILED(hr)) goto failed;
+  hr = ID3D11Device_QueryInterface(app.d3dDevice, &IID_IDXGIDevice,
+    (void **)&app.dxgiDevice);
+  if (FAILED(hr)) goto failed;
+  hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    &IID_ID2D1Factory1, NULL, (void **)&app.factory);
+  if (FAILED(hr)) goto failed;
+  hr = ID2D1Factory1_CreateDevice(app.factory, app.dxgiDevice, &app.d2dDevice);
+  if (FAILED(hr)) goto failed;
+  hr = ID2D1Device_CreateDeviceContext(app.d2dDevice,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &app.target);
+  if (FAILED(hr)) goto failed;
+  hr = IUnknown_QueryInterface((IUnknown *)app.target,
+    &IID_ID2D1GdiInteropRenderTarget, (void **)&app.gdiTarget);
+  if (FAILED(hr)) goto failed;
+  return S_OK;
+
+failed:
+  release_graphics_resources();
+  return hr;
+}
+
+static HRESULT ensure_target_bitmap(UINT width, UINT height)
+{
+  D2D1_BITMAP_PROPERTIES1 props;
+  D2D1_SIZE_U size;
+  ID2D1Bitmap1 *targetBitmap = NULL;
+  HRESULT hr;
+  if (!app.target || !width || !height) return E_INVALIDARG;
+  if (app.targetBitmap && app.targetWidth == width && app.targetHeight == height)
+    return S_OK;
+  ID2D1DeviceContext_SetTarget(app.target, NULL);
+  if (app.targetBitmap) { IUnknown_Release((IUnknown *)app.targetBitmap); app.targetBitmap = NULL; }
   ZeroMemory(&props, sizeof(props));
-  props.type = D2D1_RENDER_TARGET_TYPE_DEFAULT;
   props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
   props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
   props.dpiX = props.dpiY = 96.0f;
-  props.usage = D2D1_RENDER_TARGET_USAGE_NONE;
-  props.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
-  return ID2D1Factory_CreateDCRenderTarget(app.factory, &props, &app.target);
+  props.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_GDI_COMPATIBLE;
+  size.width = width;
+  size.height = height;
+  hr = app.target->lpVtbl->CreateBitmap(app.target, size, NULL, 0, &props, &targetBitmap);
+  if (FAILED(hr)) return hr;
+  app.targetBitmap = targetBitmap;
+  app.targetWidth = width;
+  app.targetHeight = height;
+  ID2D1DeviceContext_SetTarget(app.target, (ID2D1Image *)app.targetBitmap);
+  return S_OK;
 }
 
-static HRESULT create_bitmap(ImageData *image, ID2D1Bitmap **bitmap)
+static HRESULT create_bitmap(ImageData *image, ID2D1Bitmap1 **bitmap)
 {
-  D2D1_BITMAP_PROPERTIES props;
+  D2D1_BITMAP_PROPERTIES1 props;
   D2D1_SIZE_U size;
   ZeroMemory(&props, sizeof(props));
   props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
   props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
   props.dpiX = props.dpiY = 96.0f;
+  props.bitmapOptions = D2D1_BITMAP_OPTIONS_NONE;
   if (!app.target || !image || !bitmap) return E_FAIL;
   *bitmap = NULL;
   size.width = (UINT32)image->width;
   size.height = (UINT32)image->height;
-  return ID2D1DCRenderTarget_CreateBitmap(app.target, size, image->pixels,
+  return app.target->lpVtbl->CreateBitmap(app.target, size, image->pixels,
     (UINT32)image->width * 4, &props, bitmap);
 }
 
-static void draw_oriented_bitmap(ID2D1DCRenderTarget *target, ID2D1Bitmap *bitmap,
+static void draw_oriented_bitmap(ID2D1DeviceContext *target, ID2D1Bitmap1 *bitmap,
                                  const ImageData *frame, D2D1_SIZE_F client)
 {
   float displayWidth = (app.rotationQuarterTurns & 1) ? (float)frame->height : (float)frame->width;
@@ -878,11 +947,11 @@ static void draw_oriented_bitmap(ID2D1DCRenderTarget *target, ID2D1Bitmap *bitma
     transform = (D2D1_MATRIX_3X2_F){1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
     break;
   }
-  ID2D1DCRenderTarget_SetTransform(target, &transform);
-  ID2D1DCRenderTarget_DrawBitmap(target, bitmap, &dest, 1.0f,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+  ID2D1RenderTarget_SetTransform((ID2D1RenderTarget *)target, &transform);
+  target->lpVtbl->DrawBitmap(target, (ID2D1Bitmap *)bitmap, &dest, 1.0f,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, NULL, NULL);
   transform = (D2D1_MATRIX_3X2_F){1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-  ID2D1DCRenderTarget_SetTransform(target, &transform);
+  ID2D1RenderTarget_SetTransform((ID2D1RenderTarget *)target, &transform);
 }
 
 static void reset_slideshow_timer(HWND hwnd)
@@ -1079,7 +1148,7 @@ static void finish_frame(HWND hwnd)
 static void commit_candidate_frame(HWND hwnd)
 {
   if (!app.candidateImage || !app.candidateBitmap) return;
-  if (app.bitmap) ID2D1Bitmap_Release(app.bitmap);
+  if (app.bitmap) IUnknown_Release((IUnknown *)app.bitmap);
   free_image(app.image);
   app.image = app.candidateImage;
   app.bitmap = app.candidateBitmap;
@@ -1135,8 +1204,8 @@ static void delete_current_photo(HWND hwnd)
     app.slideshowTimerActive = 0;
     app.spaceHeld = app.repeatPlayback = 0;
     app.decodePending = app.framePending = app.advanceAfterPaint = 0;
-    if (app.candidateBitmap) { ID2D1Bitmap_Release(app.candidateBitmap); app.candidateBitmap = NULL; }
-    if (app.bitmap) { ID2D1Bitmap_Release(app.bitmap); app.bitmap = NULL; }
+    if (app.candidateBitmap) { IUnknown_Release((IUnknown *)app.candidateBitmap); app.candidateBitmap = NULL; }
+    if (app.bitmap) { IUnknown_Release((IUnknown *)app.bitmap); app.bitmap = NULL; }
     free_image(app.candidateImage); app.candidateImage = NULL;
     free_image(app.image); app.image = NULL;
     if (app.displayedName) { HeapFree(GetProcessHeap(), 0, app.displayedName); app.displayedName = NULL; }
@@ -1221,59 +1290,47 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
   case WM_OPEN_DIALOG_STATE:
     return InterlockedCompareExchange(&headlessOpenDialogRequested, 0, 0);
   case WM_HEADLESS_DRAW_TEST: {
-    BITMAPINFO info;
-    HDC dc;
-    HBITMAP dib, previous;
-    void *bits = NULL;
     RECT bounds = {0, 0, HEADLESS_WIDTH, HEADLESS_HEIGHT};
     HRESULT hr;
     LRESULT result = 0;
+    HDC dc = NULL;
+    COLORREF pixel = CLR_INVALID;
     int newFrame;
-    {
-      ImageData *frame = app.candidateImage ? app.candidateImage : app.image;
-      ID2D1Bitmap **bitmapSlot = app.candidateImage ? &app.candidateBitmap : &app.bitmap;
-      ID2D1Bitmap *frameBitmap;
-      if (!frame || !app.target) return 0;
-      if (!*bitmapSlot && FAILED(create_bitmap(frame, bitmapSlot))) return 0;
-      frameBitmap = *bitmapSlot;
-      newFrame = app.framePending;
-    ZeroMemory(&info, sizeof(info));
-    info.bmiHeader.biSize = sizeof(info.bmiHeader);
-    info.bmiHeader.biWidth = HEADLESS_WIDTH;
-    info.bmiHeader.biHeight = -HEADLESS_HEIGHT;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    dc = CreateCompatibleDC(NULL);
-    if (!dc) return 0;
-    dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!dib || !bits) { if (dib) DeleteObject(dib); DeleteDC(dc); return 0; }
-    previous = (HBITMAP)SelectObject(dc, dib);
-    hr = ID2D1DCRenderTarget_BindDC(app.target, dc, &bounds);
+    ImageData *frame = app.candidateImage ? app.candidateImage : app.image;
+    ID2D1Bitmap1 **bitmapSlot = app.candidateImage ? &app.candidateBitmap : &app.bitmap;
+    ID2D1Bitmap1 *frameBitmap;
+    if (!frame || !app.target) return 0;
+    if (!*bitmapSlot && FAILED(create_bitmap(frame, bitmapSlot))) return 0;
+    frameBitmap = *bitmapSlot;
+    newFrame = app.framePending;
+    hr = ensure_target_bitmap(HEADLESS_WIDTH, HEADLESS_HEIGHT);
     if (SUCCEEDED(hr)) {
-      D2D1_SIZE_F client = {(float)HEADLESS_WIDTH, (float)HEADLESS_HEIGHT};
-      ID2D1DCRenderTarget_BeginDraw(app.target);
-      D2D1_COLOR_F clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
-      ID2D1DCRenderTarget_Clear(app.target, &clearColor);
-      draw_oriented_bitmap(app.target, frameBitmap, frame, client);
-      hr = ID2D1DCRenderTarget_EndDraw(app.target, NULL, NULL);
-      if (SUCCEEDED(hr)) {
+        D2D1_SIZE_F client = {(float)HEADLESS_WIDTH, (float)HEADLESS_HEIGHT};
+        D2D1_COLOR_F clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
         int sampleX = wp ? (int)wp : HEADLESS_WIDTH / 2;
         int sampleY = lp ? (int)lp : HEADLESS_HEIGHT / 2;
-        unsigned char *pixel = (unsigned char *)bits +
-          (sampleY * HEADLESS_WIDTH + sampleX) * 4;
-        app.successfulDraws++;
-        result = ((LRESULT)pixel[2] << 16) | ((LRESULT)pixel[1] << 8) | pixel[0];
-        commit_candidate_frame(hwnd);
-        draw_filename_overlay(dc, &bounds);
-        if (newFrame) finish_frame(hwnd);
-      }
+        ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)app.target);
+        ID2D1RenderTarget_Clear((ID2D1RenderTarget *)app.target, &clearColor);
+        draw_oriented_bitmap(app.target, frameBitmap, frame, client);
+        hr = ID2D1GdiInteropRenderTarget_GetDC(app.gdiTarget,
+          D2D1_DC_INITIALIZE_MODE_COPY, &dc);
+        if (SUCCEEDED(hr)) {
+          pixel = GetPixel(dc, sampleX, sampleY);
+          draw_filename_overlay(dc, &bounds);
+          ID2D1GdiInteropRenderTarget_ReleaseDC(app.gdiTarget, NULL);
+        }
+        {
+          HRESULT drawResult = ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)app.target, NULL, NULL);
+          if (SUCCEEDED(hr) && SUCCEEDED(drawResult) && pixel != CLR_INVALID) {
+            app.successfulDraws++;
+            result = (LRESULT)pixel;
+            commit_candidate_frame(hwnd);
+            if (newFrame) finish_frame(hwnd);
+          }
+          if (drawResult == D2DERR_RECREATE_TARGET) release_graphics_resources();
+        }
     }
-    SelectObject(dc, previous);
-    DeleteObject(dib);
-    DeleteDC(dc);
     return result;
-    }
   }
 #endif
   case WM_CREATE: {
@@ -1434,48 +1491,55 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return 0;
   case WM_PAINT: {
     PAINTSTRUCT ps;
+    HDC dc;
     BeginPaint(hwnd, &ps);
     if (!app.target) create_render_target();
     if (app.target && ps.rcPaint.right > ps.rcPaint.left && ps.rcPaint.bottom > ps.rcPaint.top) {
       RECT clientRect;
       ImageData *frame;
-      ID2D1Bitmap **bitmapSlot;
-      ID2D1Bitmap *frameBitmap;
+      ID2D1Bitmap1 **bitmapSlot;
+      ID2D1Bitmap1 *frameBitmap;
+      UINT width, height;
+      HRESULT drawResult, presentResult;
       GetClientRect(hwnd, &clientRect);
-      if (SUCCEEDED(ID2D1DCRenderTarget_BindDC(app.target, ps.hdc, &clientRect))) {
-        D2D1_SIZE_F client = {(float)(clientRect.right - clientRect.left),
-                              (float)(clientRect.bottom - clientRect.top)};
+      width = (UINT)(clientRect.right - clientRect.left);
+      height = (UINT)(clientRect.bottom - clientRect.top);
+      if (SUCCEEDED(ensure_target_bitmap(width, height))) {
+        D2D1_SIZE_F client = {(float)width, (float)height};
+        D2D1_COLOR_F clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
         frame = app.candidateImage ? app.candidateImage : app.image;
         bitmapSlot = app.candidateImage ? &app.candidateBitmap : &app.bitmap;
         if (!*bitmapSlot && frame) create_bitmap(frame, bitmapSlot);
         frameBitmap = *bitmapSlot;
-        ID2D1DCRenderTarget_BeginDraw(app.target);
-        D2D1_COLOR_F clearColor = {0.0f, 0.0f, 0.0f, 1.0f};
-        ID2D1DCRenderTarget_Clear(app.target, &clearColor);
-        if (frame && frameBitmap) {
-          draw_oriented_bitmap(app.target, frameBitmap, frame, client);
+        ID2D1RenderTarget_BeginDraw((ID2D1RenderTarget *)app.target);
+        ID2D1RenderTarget_Clear((ID2D1RenderTarget *)app.target, &clearColor);
+        if (frame && frameBitmap) draw_oriented_bitmap(app.target, frameBitmap, frame, client);
+        presentResult = ID2D1GdiInteropRenderTarget_GetDC(app.gdiTarget,
+          D2D1_DC_INITIALIZE_MODE_COPY, &dc);
+        if (SUCCEEDED(presentResult)) {
+          if (!BitBlt(ps.hdc, 0, 0, (int)width, (int)height, dc, 0, 0, SRCCOPY)) {
+            DWORD error = GetLastError();
+            presentResult = error ? HRESULT_FROM_WIN32(error) : E_FAIL;
+          }
+          ID2D1GdiInteropRenderTarget_ReleaseDC(app.gdiTarget, NULL);
         }
-        {
-          HRESULT drawResult = ID2D1DCRenderTarget_EndDraw(app.target, NULL, NULL);
-          if (SUCCEEDED(drawResult) && frame && frameBitmap) {
-            int newFrame = app.framePending;
-            if (newFrame) commit_candidate_frame(hwnd);
-            draw_filename_overlay(ps.hdc, &clientRect);
-            if (newFrame) finish_frame(hwnd);
-          }
-          if (drawResult == D2DERR_RECREATE_TARGET) {
-            if (app.bitmap) { ID2D1Bitmap_Release(app.bitmap); app.bitmap = NULL; }
-            if (app.candidateBitmap) { ID2D1Bitmap_Release(app.candidateBitmap); app.candidateBitmap = NULL; }
-            ID2D1DCRenderTarget_Release(app.target); app.target = NULL;
-            InvalidateRect(hwnd, NULL, FALSE);
-          } else if (FAILED(drawResult)) {
-            update_title(hwnd, L"Direct2D drawing failed");
-            if (app.candidateBitmap) { ID2D1Bitmap_Release(app.candidateBitmap); app.candidateBitmap = NULL; }
-            free_image(app.candidateImage); app.candidateImage = NULL;
-            app.framePending = 0;
-            app.advanceAfterPaint = 0;
-            InvalidateRect(hwnd, NULL, FALSE);
-          }
+        drawResult = ID2D1RenderTarget_EndDraw((ID2D1RenderTarget *)app.target, NULL, NULL);
+        if (SUCCEEDED(drawResult) && SUCCEEDED(presentResult) && frame && frameBitmap) {
+          int newFrame = app.framePending;
+          if (newFrame) commit_candidate_frame(hwnd);
+          draw_filename_overlay(ps.hdc, &clientRect);
+          if (newFrame) finish_frame(hwnd);
+        }
+        if (drawResult == D2DERR_RECREATE_TARGET) {
+          release_graphics_resources();
+          InvalidateRect(hwnd, NULL, FALSE);
+        } else if (FAILED(drawResult) || FAILED(presentResult)) {
+          update_title(hwnd, L"Direct2D drawing failed");
+          if (app.candidateBitmap) { IUnknown_Release((IUnknown *)app.candidateBitmap); app.candidateBitmap = NULL; }
+          free_image(app.candidateImage); app.candidateImage = NULL;
+          app.framePending = 0;
+          app.advanceAfterPaint = 0;
+          InvalidateRect(hwnd, NULL, FALSE);
         }
       }
     }
@@ -1493,10 +1557,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     for (i = 0; i < app.fileCount; i++) HeapFree(GetProcessHeap(), 0, app.files[i].name);
     if (app.files) HeapFree(GetProcessHeap(), 0, app.files);
     if (app.history) HeapFree(GetProcessHeap(), 0, app.history);
-    if (app.bitmap) ID2D1Bitmap_Release(app.bitmap);
-    if (app.candidateBitmap) ID2D1Bitmap_Release(app.candidateBitmap);
-    if (app.target) ID2D1DCRenderTarget_Release(app.target);
-    if (app.factory) ID2D1Factory_Release(app.factory);
+    release_graphics_resources();
     free_image(app.image);
     free_image(app.candidateImage);
     if (app.displayedName) HeapFree(GetProcessHeap(), 0, app.displayedName);

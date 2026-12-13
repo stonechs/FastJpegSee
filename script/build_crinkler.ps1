@@ -51,6 +51,7 @@ if ($LASTEXITCODE -ne 0) { throw "Crinkler entry compile failed ($LASTEXITCODE)"
 
 $libraries = @(
   (Join-Path $sdkLib 'um\x86\d2d1.lib'),
+  (Join-Path $sdkLib 'um\x86\d3d11.lib'),
   (Join-Path $sdkLib 'um\x86\gdi32.lib'),
   (Join-Path $sdkLib 'um\x86\user32.lib'),
   (Join-Path $sdkLib 'um\x86\kernel32.lib'),

@@ -4,7 +4,12 @@
 
 ## 当前版本
 
-源码版本为 `V2.0.18`。JPEG 查看器的图像解码和 EXIF 读取使用 Windows Imaging Component（WIC），窗口、目录枚举、播放控制和 Direct2D 绘制仍由 C 实现。
+源码版本为 `V2.0.19`。JPEG 查看器的图像解码和 EXIF 读取使用 Windows Imaging Component（WIC），窗口、目录枚举、播放控制和 Direct2D 绘制仍由 C 实现。
+
+## V2.0.19：高质量立方图像缩放
+
+- 图像绘制改用 Direct2D 1.1 device context，并在缩放时使用高质量立方插值；呈现通过 GDI 兼容目标保留现有 HDC 窗口与叠层路径。
+- x86、x64、Crinkler 构建、体积和图像回归见 [`release_v2.0.19.md`](release_v2.0.19.md)。
 
 ## V2.0.18：全屏窗口不再始终置顶
 
