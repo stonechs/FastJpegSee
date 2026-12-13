@@ -31,6 +31,8 @@
 #define WM_FEATURE_STATE (WM_APP + 11)
 #define WM_ROTATION_STATE (WM_APP + 12)
 #define WM_OPEN_DIALOG_STATE (WM_APP + 13)
+#define WM_ACTUAL_SIZE_STATE (WM_APP + 14)
+#define WM_INTERPOLATION_STATE (WM_APP + 15)
 #define HEADLESS_WIDTH 1920
 #define HEADLESS_HEIGHT 1080
 #endif
@@ -102,6 +104,7 @@ typedef struct {
   int randomPlayback;
   int controlDown;
   int rotationQuarterTurns;
+  int actualSize;
   DWORD spaceHoldStart;
   unsigned randomState;
   RECT windowedRect;
@@ -114,6 +117,7 @@ static Viewer app;
 #ifdef FASTJPEG_HEADLESS_TEST
 static volatile LONG headlessSmokeMode = 0;
 static volatile LONG headlessOpenDialogRequested = 0;
+static int headlessLastInterpolation = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
 static wchar_t *headlessImageDirectory;
 #endif
 static wchar_t *startupImagePath;
@@ -925,6 +929,8 @@ static void draw_oriented_bitmap(ID2D1DeviceContext *target, ID2D1Bitmap1 *bitma
   float sx = client.width / displayWidth;
   float sy = client.height / displayHeight;
   float scale = sx < sy ? sx : sy;
+  if (app.actualSize && displayWidth <= client.width && displayHeight <= client.height)
+    scale = 1.0f;
   float width = frame->width * scale, height = frame->height * scale;
   float centerX = client.width * 0.5f, centerY = client.height * 0.5f;
   D2D1_RECT_F dest = {centerX - width * 0.5f, centerY - height * 0.5f,
@@ -948,8 +954,17 @@ static void draw_oriented_bitmap(ID2D1DeviceContext *target, ID2D1Bitmap1 *bitma
     break;
   }
   ID2D1RenderTarget_SetTransform((ID2D1RenderTarget *)target, &transform);
-  target->lpVtbl->DrawBitmap(target, (ID2D1Bitmap *)bitmap, &dest, 1.0f,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, NULL, NULL);
+  {
+    D2D1_INTERPOLATION_MODE interpolation =
+      (width == frame->width && height == frame->height)
+        ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+        : D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+#ifdef FASTJPEG_HEADLESS_TEST
+    headlessLastInterpolation = interpolation;
+#endif
+    target->lpVtbl->DrawBitmap(target, (ID2D1Bitmap *)bitmap, &dest, 1.0f,
+      interpolation, NULL, NULL);
+  }
   transform = (D2D1_MATRIX_3X2_F){1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   ID2D1RenderTarget_SetTransform((ID2D1RenderTarget *)target, &transform);
 }
@@ -1003,8 +1018,8 @@ static void calculate_windowed_rect(HWND hwnd, RECT *windowRect)
   if (maxClientWidth < 1 || maxClientHeight < 1) return;
 
   if (app.image && app.image->width > 0 && app.image->height > 0) {
-    imageWidth = app.image->width;
-    imageHeight = app.image->height;
+    imageWidth = (app.rotationQuarterTurns & 1) ? app.image->height : app.image->width;
+    imageHeight = (app.rotationQuarterTurns & 1) ? app.image->width : app.image->height;
   } else {
     imageWidth = app.windowedRect.right - app.windowedRect.left - frameWidth;
     imageHeight = app.windowedRect.bottom - app.windowedRect.top - frameHeight;
@@ -1014,12 +1029,18 @@ static void calculate_windowed_rect(HWND hwnd, RECT *windowRect)
     }
   }
 
-  clientHeight = MulDiv(maxClientWidth, imageHeight, imageWidth);
-  if (clientHeight >= 0 && clientHeight <= maxClientHeight) {
-    clientWidth = maxClientWidth;
+  if (imageWidth >= workWidth / 2 && imageWidth <= workWidth * 9 / 10 &&
+      imageHeight >= workHeight / 2 && imageHeight <= workHeight * 9 / 10) {
+    clientWidth = imageWidth;
+    clientHeight = imageHeight;
   } else {
-    clientHeight = maxClientHeight;
-    clientWidth = MulDiv(maxClientHeight, imageWidth, imageHeight);
+    clientHeight = MulDiv(maxClientWidth, imageHeight, imageWidth);
+    if (clientHeight >= 0 && clientHeight <= maxClientHeight) {
+      clientWidth = maxClientWidth;
+    } else {
+      clientHeight = maxClientHeight;
+      clientWidth = MulDiv(maxClientHeight, imageWidth, imageHeight);
+    }
   }
   if (clientWidth < 1 || clientHeight < 1) return;
 
@@ -1287,6 +1308,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       2 | 4 | 8 | 16;
   case WM_ROTATION_STATE:
     return app.rotationQuarterTurns & 3;
+  case WM_ACTUAL_SIZE_STATE:
+    return app.actualSize;
+  case WM_INTERPOLATION_STATE:
+    return headlessLastInterpolation;
   case WM_OPEN_DIALOG_STATE:
     return InterlockedCompareExchange(&headlessOpenDialogRequested, 0, 0);
   case WM_HEADLESS_DRAW_TEST: {
@@ -1363,6 +1388,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         app.showFilename = !app.showFilename;
         InvalidateRect(hwnd, NULL, FALSE);
       }
+      return 0;
+    }
+    if (wp == L'Z' && !(lp & (1L << 30))) {
+      app.actualSize = !app.actualSize;
+      InvalidateRect(hwnd, NULL, FALSE);
       return 0;
     }
     if (((wp >= L'0' && wp <= L'9') || (wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9)) &&

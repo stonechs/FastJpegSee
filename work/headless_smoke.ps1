@@ -185,6 +185,26 @@ try {
     if ([Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]250, [IntPtr]220).ToInt32() -ne $rotationSample) {
         throw 'Four Ctrl+R presses did not restore the original rendered orientation.'
     }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]90, [IntPtr]0)
+    if ([Win32Smoke]::SendMessage($window, 0x800E, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
+        throw 'Z did not enable original-size display mode.'
+    }
+    [void][Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]960, [IntPtr]540)
+    if ([Win32Smoke]::SendMessage($window, 0x800F, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) {
+        throw 'Original-size rendering did not select nearest-neighbor sampling.'
+    }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]17, [IntPtr]0)
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]82, [IntPtr]0)
+    [void][Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]540, [IntPtr]960)
+    if ([Win32Smoke]::SendMessage($window, 0x800F, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 5) {
+        throw 'An image larger than the client area did not fall back to high-quality cubic scaling.'
+    }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]82, [IntPtr]0)
+    [void][Win32Smoke]::SendMessage($window, 0x0011, [IntPtr]17, [IntPtr]0)
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]90, [IntPtr]0)
+    if ([Win32Smoke]::SendMessage($window, 0x800E, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) {
+        throw 'Z did not restore fit-to-window mode.'
+    }
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]9, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
         throw 'Tab did not enable the filename and metadata overlay.'
