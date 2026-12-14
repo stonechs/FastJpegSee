@@ -5,7 +5,9 @@ $image = (Resolve-Path 'work\1080p_test.jpg').Path
 $imageDirectory = if ($WorkingDirectory) { (Resolve-Path $WorkingDirectory).Path } else { Split-Path $exe }
 $extras = @(
     (Join-Path $imageDirectory 'zz_headless_smoke_a.jpg'),
-    (Join-Path $imageDirectory ('zz_headless_smoke_b_' + ('long_filename_segment_' * 4) + '.jpg'))
+    (Join-Path $imageDirectory ('zz_headless_smoke_b_' + ('long_filename_segment_' * 4) + '.jpg')),
+    (Join-Path $imageDirectory 'zz_headless_smoke_c.jpg'),
+    (Join-Path $imageDirectory 'zz_headless_smoke_d.jpg')
 )
 foreach ($extra in $extras) {
     if (Test-Path -LiteralPath $extra) { throw "Refusing to overwrite existing file: $extra" }
@@ -106,7 +108,8 @@ function Wait-FrameReady([IntPtr]$window, [string]$indexPattern, [int]$timeoutMs
         }
         Start-Sleep -Milliseconds 20
     }
-    throw "Timed out waiting for frame $indexPattern; title='$(Get-AppTitle $window)'"
+    $caller = (Get-PSCallStack)[1]
+    throw "Timed out waiting for frame $indexPattern at $($caller.ScriptLineNumber); title='$(Get-AppTitle $window)'"
 }
 
 function ConvertTo-ExtendedPath([string]$path) {
@@ -131,21 +134,26 @@ try {
         $window = Get-AppWindow $process.Id
         if ($window -ne [IntPtr]::Zero) {
             $title = Get-AppTitle $window
-            if ($title -match '1/3|failed') { break }
+            if ($title -match '1/4|failed') { break }
         }
     }
     $fullscreen = [Win32Smoke]::SendMessage($window, 0x8005, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if ($fullscreen -ne 1) { throw "Window is not borderless full-screen (state=$fullscreen, hwnd=$window, title='$(Get-AppTitle $window)')." }
-    $initialFrame = Wait-FrameReady $window '1/3'
+    $initialFrame = Wait-FrameReady $window '1/4'
+    if ([Win32Smoke]::SendMessage($window, 0x8010, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 4 -or
+        [Win32Smoke]::SendMessage($window, 0x8011, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
+        throw 'The photo list count or displayed photo sequence number is incorrect.'
+    }
     $slideshowState = [Win32Smoke]::SendMessage($window, 0x8009, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if (($slideshowState -band 0xFF) -ne 3 -or ($slideshowState -band 0x100) -eq 0) {
         throw "Default slideshow is not set to 3 seconds (state=$slideshowState)."
     }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]48, [IntPtr]0)
     # Mouse wheel down advances; wheel up returns to the previous photo.
     [void][Win32Smoke]::SendMessage($window, 0x020A, [IntPtr](-7864320), [IntPtr]0)
-    [void](Wait-FrameReady $window '2/3')
+    [void](Wait-FrameReady $window '2/4')
     [void][Win32Smoke]::SendMessage($window, 0x020A, [IntPtr]7864320, [IntPtr]0)
-    [void](Wait-FrameReady $window '1/3')
+    [void](Wait-FrameReady $window '1/4')
     $renderedRgb = $initialFrame.RGB
     $drawCount = [Win32Smoke]::SendMessage($window, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if ($drawCount -lt 1) { throw 'Direct2D did not draw the first frame.' }
@@ -167,12 +175,12 @@ try {
     [void][Win32Smoke]::SendMessage($window, 0x0101, [IntPtr]82, [IntPtr]0)
     [void][Win32Smoke]::SendMessage($window, 0x0011, [IntPtr]17, [IntPtr]0)
     [void][Win32Smoke]::SendMessage($window, 0x020A, [IntPtr](-7864320), [IntPtr]0)
-    [void](Wait-FrameReady $window '2/3')
+    [void](Wait-FrameReady $window '2/4')
     if ([Win32Smoke]::SendMessage($window, 0x800C, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
         throw 'Changing photos reset the rotation angle.'
     }
     [void][Win32Smoke]::SendMessage($window, 0x020A, [IntPtr]7864320, [IntPtr]0)
-    [void](Wait-FrameReady $window '1/3')
+    [void](Wait-FrameReady $window '1/4')
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]17, [IntPtr]0)
     foreach ($expectedRotation in @(2, 3, 0)) {
         [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]82, [IntPtr]0)
@@ -184,6 +192,15 @@ try {
     [void][Win32Smoke]::SendMessage($window, 0x0011, [IntPtr]17, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x8004, [IntPtr]250, [IntPtr]220).ToInt32() -ne $rotationSample) {
         throw 'Four Ctrl+R presses did not restore the original rendered orientation.'
+    }
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]48, [IntPtr]0)
+    foreach ($expectedPosition in @('2/4', '3/4', '4/4', '1/4')) {
+        [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]39, [IntPtr]0)
+        [void](Wait-FrameReady $window $expectedPosition)
+    }
+    if ([Win32Smoke]::SendMessage($window, 0x8012, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1 -or
+        (Get-AppTitle $window) -notmatch 'returning to first') {
+        throw 'Wrapping from the last image did not display the end-of-list notice.'
     }
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]90, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x800E, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 1) {
@@ -214,7 +231,7 @@ try {
 
     # A press shorter than 500 ms advances once, then stops.
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]32, [IntPtr]0)
-    [void](Wait-FrameReady $window '2/3')
+    [void](Wait-FrameReady $window '2/4')
     [void][Win32Smoke]::SendMessage($window, 0x0101, [IntPtr]32, [IntPtr]0)
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]9, [IntPtr]0)
     if ([Win32Smoke]::SendMessage($window, 0x8008, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) {
@@ -222,7 +239,7 @@ try {
     }
     Start-Sleep -Milliseconds 600
     $title = Get-AppTitle $window
-    if ($title -notmatch '2/3' -or $title -match 'decoding|failed') { throw "Short Space press incorrectly started playback; title='$title'" }
+    if ($title -notmatch '2/4' -or $title -match 'decoding|failed') { throw "Short Space press incorrectly started playback; title='$title'" }
 
     # Hold Space across the 500 ms threshold; synchronous decode resumes playback when it returns.
     $holdStart = Get-Date
@@ -231,19 +248,32 @@ try {
     if ($elapsed -lt 550) { Start-Sleep -Milliseconds (550 - $elapsed) }
     $playbackState = [Win32Smoke]::SendMessage($window, 0x8006, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if (($playbackState -band 1) -eq 0) { throw 'Continuous playback did not start after a 500 ms hold.' }
-    $longFrame = Wait-FrameReady $window '3/3'
-    $nextFrame = Wait-FrameReady $window '1/3'
-    [void](Wait-FrameReady $window '2/3')
+    $longFrame = Wait-FrameReady $window '3/4'
+    $nextFrame = Wait-FrameReady $window '4/4'
+    [void](Wait-FrameReady $window '1/4')
     [void][Win32Smoke]::SendMessage($window, 0x0101, [IntPtr]32, [IntPtr]0)
 
     # Finish the pending frame, then delete that displayed file.
-    [void](Wait-FrameReady $window '3/3')
+    [void](Wait-FrameReady $window '2/4')
     $displayedTitle = Get-AppTitle $window
     $deletedName = $displayedTitle.Split(' ')[-1]
     $deletedPhoto = Join-Path $imageDirectory $deletedName
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]46, [IntPtr]0)
     if (Test-Path -LiteralPath $deletedPhoto) { throw 'Delete did not remove the displayed JPEG.' }
-    [void](Wait-FrameReady $window '1/2')
+    [void](Wait-FrameReady $window '2/3')
+
+    # Deletion must preserve older history so Left continues through more than two photos.
+    [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]48, [IntPtr]0)
+    $leftPositions = @()
+    for ($i = 0; $i -lt 4; $i++) {
+        [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]37, [IntPtr]0)
+        [void](Wait-FrameReady $window '[123]/3')
+        $title = Get-AppTitle $window
+        $leftPositions += [regex]::Match($title, '[123]/3').Value
+    }
+    if (@($leftPositions | Sort-Object -Unique).Count -lt 3) {
+        throw "Left navigation after deletion repeated within only two photos: $($leftPositions -join ', ')"
+    }
 
     # Zero disables slideshow; 1 restarts a one-second timer.
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]48, [IntPtr]0)
@@ -259,11 +289,14 @@ try {
     if (($slideshowState -band 0xFF) -ne 1 -or ($slideshowState -band 0x100) -eq 0) {
         throw 'Pressing 1 did not start a one-second slideshow timer.'
     }
-    [void](Wait-FrameReady $window '2/2' 5000)
+    $currentPosition = [Win32Smoke]::SendMessage($window, 0x8011, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    $nextPosition = if ($currentPosition -ge 3) { 1 } else { $currentPosition + 1 }
+    [void](Wait-FrameReady $window "$nextPosition/3" 5000)
 
     # Left returns to the previous photo and restarts the one-second interval.
     [void][Win32Smoke]::SendMessage($window, 0x0100, [IntPtr]37, [IntPtr]0)
-    [void](Wait-FrameReady $window '1/2')
+    $previousPosition = if ($nextPosition -le 1) { 3 } else { $nextPosition - 1 }
+    [void](Wait-FrameReady $window "$previousPosition/3")
     $slideshowState = [Win32Smoke]::SendMessage($window, 0x8009, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
     if (($slideshowState -band 0xFF) -ne 1 -or ($slideshowState -band 0x100) -eq 0) {
         throw 'Left-arrow navigation did not restart the slideshow timer.'

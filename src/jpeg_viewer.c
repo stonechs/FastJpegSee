@@ -33,11 +33,15 @@
 #define WM_OPEN_DIALOG_STATE (WM_APP + 13)
 #define WM_ACTUAL_SIZE_STATE (WM_APP + 14)
 #define WM_INTERPOLATION_STATE (WM_APP + 15)
+#define WM_FILE_COUNT_STATE (WM_APP + 16)
+#define WM_FILE_INDEX_STATE (WM_APP + 17)
+#define WM_WRAP_NOTICE_STATE (WM_APP + 18)
 #define HEADLESS_WIDTH 1920
 #define HEADLESS_HEIGHT 1080
 #endif
 #define TIMER_SPACE_HOLD 1
 #define TIMER_SLIDESHOW 2
+#define TIMER_WRAP_NOTICE 3
 #define MENU_TOGGLE_RANDOM_MODE 41007
 #define MENU_TOGGLE_FULLSCREEN 41008
 #define MENU_TOGGLE_OVERLAY 41009
@@ -105,6 +109,8 @@ typedef struct {
   int controlDown;
   int rotationQuarterTurns;
   int actualSize;
+  int wrapNoticeActive;
+  int wrapNoticePending;
   DWORD spaceHoldStart;
   unsigned randomState;
   RECT windowedRect;
@@ -122,6 +128,18 @@ static wchar_t *headlessImageDirectory;
 #endif
 static wchar_t *startupImagePath;
 static size_t startupImageDirectoryLength;
+
+static void enable_dpi_awareness(void)
+{
+  typedef BOOL (WINAPI *SetDpiAwarenessContextProc)(HANDLE);
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  SetDpiAwarenessContextProc setContext = user32
+    ? (SetDpiAwarenessContextProc)GetProcAddress(user32,
+        "SetProcessDpiAwarenessContext")
+    : NULL;
+  if (!setContext || !setContext((HANDLE)(LONG_PTR)-4))
+    SetProcessDPIAware();
+}
 
 static int add_extended_path_prefix(wchar_t *path, size_t capacity)
 {
@@ -723,6 +741,57 @@ static void remember_index(size_t index)
   app.historyPosition = app.historyCount - 1;
 }
 
+static void prepend_history_index(size_t index)
+{
+  size_t newCapacity;
+  size_t *history;
+  if (!app.historyCount) {
+    remember_index(index);
+    return;
+  }
+  if (app.historyCount == 4096) {
+    memmove(app.history + 1, app.history, 4095 * sizeof(*app.history));
+    app.history[0] = index;
+    app.historyPosition = 0;
+    return;
+  }
+  if (app.historyCount == app.historyCapacity) {
+    newCapacity = app.historyCapacity ? app.historyCapacity * 2 : 32;
+    if (newCapacity > 4096) newCapacity = 4096;
+    history = app.history
+      ? (size_t *)HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+          app.history, newCapacity * sizeof(*history))
+      : (size_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+          newCapacity * sizeof(*history));
+    if (!history) return;
+    app.history = history;
+    app.historyCapacity = newCapacity;
+  }
+  memmove(app.history + 1, app.history, app.historyCount * sizeof(*app.history));
+  app.history[0] = index;
+  app.historyCount++;
+  app.historyPosition = 0;
+}
+
+static void remove_deleted_history_index(size_t deletedIndex)
+{
+  size_t i, writeIndex = 0, keepCount = app.historyPosition + 1;
+  if (keepCount > app.historyCount) keepCount = app.historyCount;
+  for (i = 0; i < keepCount; i++) {
+    size_t index = app.history[i];
+    if (index == deletedIndex) continue;
+    app.history[writeIndex++] = index > deletedIndex ? index - 1 : index;
+  }
+  app.historyCount = writeIndex;
+  app.historyPosition = writeIndex ? writeIndex - 1 : 0;
+}
+
+static void clear_wrap_notice(HWND hwnd)
+{
+  KillTimer(hwnd, TIMER_WRAP_NOTICE);
+  app.wrapNoticeActive = app.wrapNoticePending = 0;
+}
+
 static void start_index(HWND hwnd, size_t index)
 {
   wchar_t imageDirectory[32768];
@@ -780,6 +849,7 @@ static void start_index(HWND hwnd, size_t index)
 static void show_index(HWND hwnd, size_t index)
 {
   if (!app.fileCount) return;
+  clear_wrap_notice(hwnd);
   index %= app.fileCount;
   remember_index(index);
   start_index(hwnd, index);
@@ -810,7 +880,13 @@ static size_t navigation_base(void)
 
 static void show_next_photo(HWND hwnd)
 {
-  if (app.fileCount) show_index(hwnd, next_index(navigation_base()));
+  size_t base;
+  int wrapped;
+  if (!app.fileCount) return;
+  base = navigation_base();
+  wrapped = !app.randomPlayback && base + 1 >= app.fileCount;
+  show_index(hwnd, next_index(base));
+  if (wrapped && app.framePending) app.wrapNoticePending = 1;
 }
 
 static void show_previous_photo(HWND hwnd)
@@ -818,12 +894,20 @@ static void show_previous_photo(HWND hwnd)
   size_t base;
   if (!app.fileCount) return;
   if (app.historyCount && app.historyPosition > 0) {
+    clear_wrap_notice(hwnd);
     app.historyPosition--;
     start_index(hwnd, app.history[app.historyPosition]);
     return;
   }
   base = navigation_base();
-  show_index(hwnd, base ? base - 1 : app.fileCount - 1);
+  if (app.historyCount) {
+    size_t previous = base ? base - 1 : app.fileCount - 1;
+    clear_wrap_notice(hwnd);
+    prepend_history_index(previous);
+    start_index(hwnd, previous);
+  } else {
+    show_index(hwnd, base ? base - 1 : app.fileCount - 1);
+  }
 }
 
 static void release_graphics_resources(void)
@@ -1185,7 +1269,14 @@ static void commit_candidate_frame(HWND hwnd)
   }
   app.candidateImage = NULL;
   app.candidateBitmap = NULL;
-  update_title(hwnd, NULL);
+  if (app.wrapNoticePending) {
+    app.wrapNoticePending = 0;
+    app.wrapNoticeActive = SetTimer(hwnd, TIMER_WRAP_NOTICE, 2200, NULL) != 0;
+    update_title(hwnd, app.wrapNoticeActive ? L"last photo; returning to first" : NULL);
+    InvalidateRect(hwnd, NULL, FALSE);
+  } else {
+    update_title(hwnd, app.wrapNoticeActive ? L"last photo; returning to first" : NULL);
+  }
 }
 
 static void delete_current_photo(HWND hwnd)
@@ -1216,12 +1307,14 @@ static void delete_current_photo(HWND hwnd)
   HeapFree(GetProcessHeap(), 0, app.files[deleteIndex].name);
   for (i = deleteIndex; i + 1 < app.fileCount; i++) app.files[i] = app.files[i + 1];
   app.fileCount--;
-  app.historyCount = app.historyPosition = 0;
+  remove_deleted_history_index(deleteIndex);
   if (app.displayedIndex > deleteIndex) app.displayedIndex--;
   if (app.currentIndex > deleteIndex) app.currentIndex--;
   if (!app.fileCount) {
     KillTimer(hwnd, TIMER_SLIDESHOW);
     KillTimer(hwnd, TIMER_SPACE_HOLD);
+    KillTimer(hwnd, TIMER_WRAP_NOTICE);
+    app.wrapNoticeActive = app.wrapNoticePending = 0;
     app.slideshowTimerActive = 0;
     app.spaceHeld = app.repeatPlayback = 0;
     app.decodePending = app.framePending = app.advanceAfterPaint = 0;
@@ -1243,19 +1336,14 @@ static void delete_current_photo(HWND hwnd)
 static void draw_filename_overlay(HDC dc, const RECT *clientRect)
 {
   int clientWidth, clientHeight, margin, maxWidth, maxHeight, fontHeight;
-  RECT textRect, shadowRect;
+  RECT textRect, shadowRect, noticeRect;
   HFONT font, oldFont;
   wchar_t overlayText[1024];
   const wchar_t *name, *metadata;
-  if (!app.showFilename || !app.fileCount || !dc || !clientRect) return;
+  if ((!app.showFilename && !app.wrapNoticeActive) || !app.fileCount || !dc || !clientRect) return;
   clientWidth = clientRect->right - clientRect->left;
   clientHeight = clientRect->bottom - clientRect->top;
   if (clientWidth <= 0 || clientHeight <= 0) return;
-  name = app.displayedName ? app.displayedName : app.files[app.currentIndex].name;
-  metadata = app.image ? app.image->metadata : NULL;
-  if (metadata && metadata[0]) format_snwprintf(overlayText, 1023, L"%ls\n%ls", name, metadata);
-  else format_snwprintf(overlayText, 1023, L"%ls", name);
-  overlayText[1023] = 0;
   margin = clientWidth > 100 ? 24 : 8;
   maxWidth = clientWidth / 3;
   if (maxWidth > 720) maxWidth = 720;
@@ -1270,6 +1358,34 @@ static void draw_filename_overlay(HDC dc, const RECT *clientRect)
     DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
   if (!font) return;
   oldFont = (HFONT)SelectObject(dc, font);
+  if (app.wrapNoticeActive) {
+    noticeRect.left = clientRect->left + margin;
+    noticeRect.top = clientRect->top + margin;
+    noticeRect.right = clientRect->right - margin;
+    noticeRect.bottom = noticeRect.top + fontHeight * 2;
+    shadowRect = noticeRect;
+    OffsetRect(&shadowRect, 2, 2);
+    SetTextColor(dc, RGB(0, 0, 0));
+    DrawTextW(dc, L"Reached the last photo — returning to the first", -1,
+      &shadowRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SetTextColor(dc, RGB(255, 255, 255));
+    DrawTextW(dc, L"Reached the last photo — returning to the first", -1,
+      &noticeRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  }
+  if (!app.showFilename) {
+    SelectObject(dc, oldFont);
+    DeleteObject(font);
+    return;
+  }
+  name = app.displayedName ? app.displayedName : app.files[app.currentIndex].name;
+  metadata = app.image ? app.image->metadata : NULL;
+  if (metadata && metadata[0])
+    format_snwprintf(overlayText, 1023, L"%ls\n%ls\nImage %u of %u", name, metadata,
+      (unsigned)((app.image ? app.displayedIndex : app.currentIndex) + 1), (unsigned)app.fileCount);
+  else
+    format_snwprintf(overlayText, 1023, L"%ls\nImage %u of %u", name,
+      (unsigned)((app.image ? app.displayedIndex : app.currentIndex) + 1), (unsigned)app.fileCount);
+  overlayText[1023] = 0;
   textRect.left = clientRect->left + margin;
   textRect.top = clientRect->top + margin;
   textRect.right = textRect.left + maxWidth;
@@ -1312,6 +1428,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return app.actualSize;
   case WM_INTERPOLATION_STATE:
     return headlessLastInterpolation;
+  case WM_FILE_COUNT_STATE:
+    return (LRESULT)app.fileCount;
+  case WM_FILE_INDEX_STATE:
+    return (LRESULT)((app.image ? app.displayedIndex : app.currentIndex) + 1);
+  case WM_WRAP_NOTICE_STATE:
+    return app.wrapNoticeActive || app.wrapNoticePending;
   case WM_OPEN_DIALOG_STATE:
     return InterlockedCompareExchange(&headlessOpenDialogRequested, 0, 0);
   case WM_HEADLESS_DRAW_TEST: {
@@ -1506,6 +1628,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       }
       return 0;
     }
+    if (wp == TIMER_WRAP_NOTICE) {
+      KillTimer(hwnd, TIMER_WRAP_NOTICE);
+      app.wrapNoticeActive = 0;
+      update_title(hwnd, NULL);
+      InvalidateRect(hwnd, NULL, FALSE);
+      return 0;
+    }
     if (wp == TIMER_SLIDESHOW) {
       KillTimer(hwnd, TIMER_SLIDESHOW);
       app.slideshowTimerActive = 0;
@@ -1584,6 +1713,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     size_t i;
     KillTimer(hwnd, TIMER_SPACE_HOLD);
     KillTimer(hwnd, TIMER_SLIDESHOW);
+    KillTimer(hwnd, TIMER_WRAP_NOTICE);
     for (i = 0; i < app.fileCount; i++) HeapFree(GetProcessHeap(), 0, app.files[i].name);
     if (app.files) HeapFree(GetProcessHeap(), 0, app.files);
     if (app.history) HeapFree(GetProcessHeap(), 0, app.history);
@@ -1611,6 +1741,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
   DWORD headlessDirectoryLength;
 #endif
   (void)previous; (void)show;
+  enable_dpi_awareness();
   app.slideshowDelayCode = 3;
   app.randomState = GetTickCount() ^ 0xA341316Cu;
   if (!app.randomState) app.randomState = 0x9E3779B9u;
