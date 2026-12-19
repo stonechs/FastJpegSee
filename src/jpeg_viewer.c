@@ -800,8 +800,7 @@ static void start_index(HWND hwnd, size_t index)
   ID2D1Bitmap1 *bitmap = NULL;
   size_t directoryLen, nameLen;
   if (!app.fileCount) return;
-  KillTimer(hwnd, TIMER_SLIDESHOW);
-  app.slideshowTimerActive = 0;
+  reset_slideshow_timer(hwnd);
   if (app.candidateBitmap) { IUnknown_Release((IUnknown *)app.candidateBitmap); app.candidateBitmap = NULL; }
   free_image(app.candidateImage); app.candidateImage = NULL;
   app.currentIndex = index % app.fileCount;
@@ -1057,8 +1056,10 @@ static void reset_slideshow_timer(HWND hwnd)
 {
   KillTimer(hwnd, TIMER_SLIDESHOW);
   app.slideshowTimerActive = 0;
-  if (app.slideshowDelayCode > 0 && app.fileCount && app.image &&
-      !app.spaceHeld && !app.decodePending && !app.framePending) {
+  SetThreadExecutionState(ES_CONTINUOUS |
+    ((app.slideshowDelayCode > 0 && app.fileCount && !app.spaceHeld)
+      ? (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) : 0));
+  if (app.slideshowDelayCode > 0 && app.fileCount && !app.spaceHeld) {
     app.slideshowTimerActive = SetTimer(hwnd, TIMER_SLIDESHOW,
       app.slideshowDelayCode == 8 ? 250U :
         app.slideshowDelayCode == 9 ? 500U :
@@ -1245,7 +1246,8 @@ static void finish_frame(HWND hwnd)
   if (app.advanceAfterPaint && app.spaceHeld && app.repeatPlayback) {
     app.advanceAfterPaint = 0;
     show_next_photo(hwnd);
-  } else {
+  } else if (!app.slideshowTimerActive) {
+    /* A timer can expire while the decoded frame is waiting for paint. */
     reset_slideshow_timer(hwnd);
   }
 }
@@ -1312,6 +1314,7 @@ static void delete_current_photo(HWND hwnd)
   if (app.currentIndex > deleteIndex) app.currentIndex--;
   if (!app.fileCount) {
     KillTimer(hwnd, TIMER_SLIDESHOW);
+    SetThreadExecutionState(ES_CONTINUOUS);
     KillTimer(hwnd, TIMER_SPACE_HOLD);
     KillTimer(hwnd, TIMER_WRAP_NOTICE);
     app.wrapNoticeActive = app.wrapNoticePending = 0;
@@ -1714,6 +1717,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     KillTimer(hwnd, TIMER_SPACE_HOLD);
     KillTimer(hwnd, TIMER_SLIDESHOW);
     KillTimer(hwnd, TIMER_WRAP_NOTICE);
+    SetThreadExecutionState(ES_CONTINUOUS);
     for (i = 0; i < app.fileCount; i++) HeapFree(GetProcessHeap(), 0, app.files[i].name);
     if (app.files) HeapFree(GetProcessHeap(), 0, app.files);
     if (app.history) HeapFree(GetProcessHeap(), 0, app.history);
